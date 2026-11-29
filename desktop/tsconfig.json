@@ -1,0 +1,5 @@
+{
+  "extends": "../tsconfig.json",
+  "include": ["./*.tsx", "./vite.config.ts", "../next-env.d.ts", "../app/**/*.ts", "../app/**/*.tsx", "../lib/**/*.ts", "../.next-desktop/types/**/*.ts"],
+  "compilerOptions": { "incremental": false }
+}

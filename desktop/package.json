@@ -1,0 +1,7 @@
+{
+  "name": "citation-studio-desktop",
+  "productName": "科研工具集",
+  "version": "0.1.0",
+  "private": true,
+  "main": "main.cjs"
+}

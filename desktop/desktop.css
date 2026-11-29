@@ -1,0 +1,14 @@
+html {
+  scrollbar-gutter: stable;
+  background: var(--background);
+}
+
+.studio-shell .tool-intro {
+  animation: none;
+}
+
+@media (max-width: 610px) {
+  .studio-shell .brand {
+    min-height: 44px;
+  }
+}
