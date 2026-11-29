@@ -1,8 +1,9 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "科研工具集",
+  "productName": "OOP",
+  "mainBinaryName": "OOP",
   "identifier": "com.researchtools.tauriprototype",
-  "version": "0.7.1",
+  "version": "0.8.0",
   "build": { "frontendDist": "../dist-tauri" },
   "app": {
     "windows": [],
@@ -17,9 +18,17 @@
           "allow-journal-search", "allow-journal-jcr",
           "allow-easy-scholar-settings", "allow-easy-scholar-action",
           "allow-reference-lookup", "allow-save-text-export",
-          "allow-formula-model-download-status", "allow-start-formula-model-download"
+          "allow-formula-model-download-status", "allow-start-formula-model-download",
+          "allow-desktop-info", "allow-open-data-folder", "allow-check-app-update", "allow-install-app-update"
         ]
       }]
+    }
+  },
+  "plugins": {
+    "updater": {
+      "endpoints": ["https://github.com/OctopusOptimization/oop/releases/latest/download/latest.json"],
+      "requireSignedVersion": true,
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDcyM0Y4MDUxN0MzNTIxQzAKUldUQUlUVjhVWUEvY2xwTkpPMmhMVWJOTmtUcXVYS2JtUlZMbE5EZXdrdHFaZ1lleWxUMjBsN3UK"
     }
   },
   "bundle": {

@@ -33,7 +33,7 @@ export async function POST(request: Request) {
   const hostOrigin = `${url.protocol}//${request.headers.get("host")}`;
   // Next may normalize the request URL to localhost even when the browser uses 127.0.0.1.
   if (site ? site !== "same-origin" : origin && origin !== url.origin && origin !== hostOrigin) {
-    return json({ message: "请在科研工具集页面操作。" }, 403);
+    return json({ message: "请在OOP页面操作。" }, 403);
   }
   if (!request.headers.get("content-type")?.startsWith("application/json")) {
     return json({ message: "请求格式无效。" }, 415);

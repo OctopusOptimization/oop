@@ -22,8 +22,15 @@ impl LocalData {
         })?;
         let marker = root.join(".layout-v1");
         if !marker.is_file() {
+            if let Some(old_install) = previous_install() {
+                migrate_install(&old_install.join("data"), &root)?;
+            }
+            if let Ok(local) = app.path().local_data_dir() {
+                migrate_install(&local.join("科研工具集").join("data"), &root)?;
+            }
             if let Ok(previous) = app.path().app_local_data_dir() {
-                migrate(&previous, &root)?;
+                migrate_profile(&previous, &root)?;
+                crate::formula_ocr::migrate_files(&previous, &root)?;
             }
             let mut staged = tempfile::NamedTempFile::new_in(&root)?;
             staged.write_all(b"1\n")?;
@@ -35,7 +42,7 @@ impl LocalData {
     }
 }
 
-fn migrate(previous: &Path, root: &Path) -> io::Result<()> {
+fn migrate_profile(previous: &Path, root: &Path) -> io::Result<()> {
     let storage = Path::new("EBWebView/Default/Local Storage");
     let source = previous.join(storage);
     let target = root.join("webview").join(storage);
@@ -58,7 +65,79 @@ fn migrate(previous: &Path, root: &Path) -> io::Result<()> {
         }
         fs::rename(staging.path(), target)?;
     }
-    crate::formula_ocr::migrate_files(previous, root)
+    Ok(())
+}
+
+fn migrate_install(previous: &Path, root: &Path) -> io::Result<()> {
+    if !previous.join(".layout-v1").is_file() || previous.canonicalize()? == root.canonicalize()? {
+        return Ok(());
+    }
+    migrate_profile(&previous.join("webview"), root)?;
+    crate::formula_ocr::migrate_files(previous, root)?;
+    for directory in ["settings", "downloads"] {
+        let source = previous.join(directory);
+        if !source.is_dir() {
+            continue;
+        }
+        let destination = root.join(directory);
+        fs::create_dir_all(&destination)?;
+        for entry in fs::read_dir(source)? {
+            let entry = entry?;
+            let file = destination.join(entry.file_name());
+            if entry.file_type()?.is_file() && !file.exists() {
+                let mut staged = tempfile::NamedTempFile::new_in(&destination)?;
+                io::copy(&mut fs::File::open(entry.path())?, &mut staged)?;
+                staged.persist_noclobber(file)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn previous_install() -> Option<PathBuf> {
+    use std::ptr::{null, null_mut};
+    use windows_sys::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_SZ};
+    let key: Vec<u16> = r"Software\researchtools\科研工具集"
+        .encode_utf16()
+        .chain([0])
+        .collect();
+    let mut bytes = 0u32;
+    // The previous NSIS installer recorded its directory as the default value of this key.
+    let result = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            key.as_ptr(),
+            null(),
+            RRF_RT_REG_SZ,
+            null_mut(),
+            null_mut(),
+            &mut bytes,
+        )
+    };
+    if result != 0 || !(2..=65536).contains(&bytes) {
+        return None;
+    }
+    let mut value = vec![0u16; bytes as usize / 2];
+    let result = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            key.as_ptr(),
+            null(),
+            RRF_RT_REG_SZ,
+            null_mut(),
+            value.as_mut_ptr().cast(),
+            &mut bytes,
+        )
+    };
+    (result == 0)
+        .then(|| PathBuf::from(String::from_utf16_lossy(&value).trim_end_matches('\0')))
+        .filter(|path| path.is_absolute())
+}
+
+#[cfg(not(windows))]
+fn previous_install() -> Option<PathBuf> {
+    None
 }
 
 #[tauri::command]

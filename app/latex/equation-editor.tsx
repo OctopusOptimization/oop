@@ -423,15 +423,14 @@ export function EquationEditor() {
         </div>
         {tab === "symbols" && <SymbolPalette disabled={insertionUnavailable} onInsert={insert} />}
         {tab === "ocr" && <FormulaOcrPanel onRecognized={latex => {
-          const repaired = repairRecognizedFormula(latex);
-          const repairedPreview = renderFormula(repaired, "display");
-          const next = repairedPreview.html ? repaired : latex;
-          const previewable = !!(repairedPreview.html || renderFormula(latex, "display").html);
+          const candidates = [repairRecognizedFormula(latex, true), repairRecognizedFormula(latex), latex];
+          const previewable = candidates.find(candidate => renderFormula(candidate, "display").html);
+          const next = previewable ?? latex;
           changeSource(next);
           setView("source");
           setMode("display");
           focusSource(next.length);
-          return previewable;
+          return !!previewable;
         }} />}
         {tab === "templates" && <div className={styles.collection}>
           <input type="search" aria-label="搜索公式模板" placeholder="按名称或 LaTeX 搜索" value={query} onChange={event => setQuery(event.target.value)} />

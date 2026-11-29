@@ -6,6 +6,10 @@ fn main() {
         "easy_scholar_action",
         "reference_lookup",
         "save_text_export",
+        "desktop_info",
+        "open_data_folder",
+        "check_app_update",
+        "install_app_update",
         "formula_model_download_status",
         "start_formula_model_download",
     ];

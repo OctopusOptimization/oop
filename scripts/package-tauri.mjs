@@ -10,7 +10,8 @@ if (process.platform !== "win32" || process.arch !== "x64") {
 }
 
 const root = fileURLToPath(new URL("../", import.meta.url));
-const { version } = JSON.parse(await readFile(path.join(root, "src-tauri", "tauri.conf.json"), "utf8"));
+const { version, productName, mainBinaryName, plugins } = JSON.parse(await readFile(path.join(root, "src-tauri", "tauri.conf.json"), "utf8"));
+const tauriCli = path.join(root, "node_modules/@tauri-apps/cli/tauri.js");
 const toolchain = path.join(process.env.LOCALAPPDATA, "CitationStudioTauriToolchain");
 const localCargo = path.join(toolchain, "cargo", "bin", "cargo.exe");
 const cargo = existsSync(localCargo) ? localCargo : "cargo.exe";
@@ -42,18 +43,19 @@ for (const asset of [ocrAssets.tokenizer, ocrAssets.wasm, ocrAssets.loader]) {
 }
 run(cargo, ["build", "--release", "--locked", "--manifest-path", "src-tauri/Cargo.toml"], buildEnv);
 
-run(process.execPath, [path.join(root, "node_modules/@tauri-apps/cli/tauri.js"), "bundle", "--bundles", "nsis", "--ci"], buildEnv);
+run(process.execPath, [tauriCli, "bundle", "--bundles", "nsis", "--ci"], buildEnv);
 
 const output = path.join(root, "outputs");
 await mkdir(output, { recursive: true });
 const release = await mkdtemp(path.join(output, "tauri-"));
-const name = `科研工具集-Rust-${version}-win-x64`;
+const name = `${productName}-${version}-win-x64`;
 const portable = path.join(release, name);
-const installer = path.join(release, `科研工具集-${version}-win-x64-setup.exe`);
-await cp(path.join(root, "src-tauri", "target", "release", "bundle", "nsis", `科研工具集_${version}_x64-setup.exe`), installer);
+const installerName = `${name}-setup.exe`;
+const installer = path.join(release, installerName);
+await cp(path.join(root, "src-tauri", "target", "release", "bundle", "nsis", `${productName}_${version}_x64-setup.exe`), installer);
 
 await mkdir(portable);
-await cp(path.join(root, "src-tauri", "target", "release", "research-tools-tauri.exe"), path.join(portable, "科研工具集.exe"));
+await cp(path.join(root, "src-tauri", "target", "release", `${mainBinaryName}.exe`), path.join(portable, `${productName}.exe`));
 await cp(path.join(root, "TAURI.md"), path.join(portable, "README.md"));
 await cp(path.join(root, "node_modules", "papaparse", "LICENSE"), path.join(portable, "PapaParse-LICENSE.txt"));
 await cp(path.join(root, "FORMULA-OCR-NOTICES.md"), path.join(portable, "FORMULA-OCR-NOTICES.md"));
@@ -75,5 +77,25 @@ Add-Type -AssemblyName System.IO.Compression.FileSystem
   CITATION_STUDIO_ZIP_SOURCE: portable,
   CITATION_STUDIO_ZIP_DESTINATION: archive,
 });
+const signingKey = process.env.TAURI_SIGNING_PRIVATE_KEY;
+if (signingKey || process.env.TAURI_SIGNING_PRIVATE_KEY_PATH) {
+  const signingEnv = { ...process.env };
+  if (signingKey && existsSync(signingKey)) {
+    delete signingEnv.TAURI_SIGNING_PRIVATE_KEY;
+    signingEnv.TAURI_SIGNING_PRIVATE_KEY_PATH = path.resolve(signingKey);
+  }
+  run(process.execPath, [tauriCli, "signer", "sign", "--app-version", version, installer], signingEnv);
+  const signature = (await readFile(installer + ".sig", "utf8")).trim();
+  const endpoint = plugins.updater.endpoints[0];
+  const assetUrl = endpoint.replace("/latest/download/latest.json", `/download/v${version}/${installerName}`);
+  await writeFile(
+    path.join(release, "latest.json"),
+    JSON.stringify({
+      version,
+      pub_date: new Date().toISOString(),
+      platforms: { "windows-x86_64": { signature, url: assetUrl } },
+    }, null, 2) + "\n",
+  );
+}
 console.log(installer);
 console.log(archive);

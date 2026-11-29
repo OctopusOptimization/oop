@@ -1,0 +1,66 @@
+.oop-settings { max-width: 860px; }
+.oop-settings-group {
+  margin-top: 20px;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+}
+.oop-settings-group h2 {
+  margin: 0;
+  padding: 13px 18px;
+  border-bottom: 1px solid var(--line);
+  background: var(--field);
+  font-size: .93rem;
+}
+.oop-settings-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px 20px;
+  min-height: 62px;
+  padding: 12px 18px;
+}
+.oop-settings-row + .oop-settings-row { border-top: 1px solid var(--line); }
+.oop-settings-row select {
+  width: min(220px, 50%);
+  min-height: 36px;
+  padding: 5px 8px;
+  border: 1px solid var(--strong-line);
+  border-radius: var(--control-radius);
+  background: var(--surface);
+  color: var(--ink);
+}
+.oop-settings-folder > div { min-width: 0; }
+.oop-settings-path {
+  overflow-wrap: anywhere;
+  margin: 2px 0 0;
+  font: .8rem/1.45 var(--mono);
+  color: var(--muted);
+}
+.oop-version { display: flex; gap: 11px; align-items: baseline; }
+.oop-version strong { font-size: 1.22rem; letter-spacing: -.035em; }
+.oop-version span { color: var(--muted); font: .86rem var(--mono); }
+.oop-settings-toggle { cursor: pointer; }
+.oop-settings-toggle input { width: 18px; height: 18px; accent-color: var(--accent); }
+.oop-settings-feedback, .oop-update-notes {
+  margin: 0;
+  padding: 11px 18px;
+  border-top: 1px solid var(--line);
+  color: var(--muted);
+  font-size: .88rem;
+}
+.oop-update-available { border-top: 1px solid var(--line); background: var(--accent-light); }
+.oop-update-notes { white-space: pre-wrap; overflow-wrap: anywhere; }
+.oop-update-progress { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 12px; }
+.oop-update-progress progress { width: min(260px, 100%); accent-color: var(--accent); }
+.oop-update-notification {
+  position: fixed; right: 20px; bottom: 20px; z-index: 7;
+  box-shadow: 0 3px 12px rgb(20 35 68 / 18%);
+}
+@media (max-width: 520px) {
+  .oop-settings-folder { flex-wrap: wrap; }
+  .oop-settings-row, .oop-settings-group h2, .oop-settings-feedback, .oop-update-notes {
+    padding-inline: 13px;
+  }
+}

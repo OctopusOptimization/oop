@@ -5,6 +5,7 @@ mod formula_ocr;
 mod journals;
 mod local_data;
 mod text;
+mod updates;
 
 use axum::{
     body::Body,
@@ -36,15 +37,15 @@ async fn frontend(State(app): State<AppHandle>, request: Request) -> Response {
     }
     let path = request.uri().path();
     let entry = match path {
-        "/" | "/journals" | "/journals/" | "/latex" | "/latex/" | "/tables" | "/tables/" => {
-            "index.html"
-        }
+        "/" | "/journals" | "/journals/" | "/latex" | "/latex/" | "/tables" | "/tables/"
+        | "/settings" | "/settings/" => "index.html",
         file if file.starts_with("/assets/") || file.starts_with("/styles/") => &file[1..],
         "/favicon.ico" | "/studio-icon.png" => &path[1..],
         _ => return StatusCode::NOT_FOUND.into_response(),
     };
     if entry == formula_ocr::MODEL_ENTRY {
-        return formula_ocr::serve_model(&app.state::<local_data::LocalData>().0, request.method()).await;
+        return formula_ocr::serve_model(&app.state::<local_data::LocalData>().0, request.method())
+            .await;
     }
     let resolver = app.asset_resolver();
     let is_ocr_asset = entry.starts_with("assets/formula-ocr/");
@@ -127,7 +128,7 @@ fn open_window(app: &AppHandle) -> tauri::Result<()> {
     let allowed_origin = origin.origin();
     WebviewWindowBuilder::new(app, "main", WebviewUrl::External(origin))
         .data_directory(app.state::<local_data::LocalData>().0.join("webview"))
-        .title("科研工具集")
+        .title("OOP")
         .inner_size(1240.0, 880.0)
         .min_inner_size(420.0, 520.0)
         .on_navigation(move |url| url.origin() == allowed_origin)
@@ -146,6 +147,7 @@ fn initialize(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
     app.manage(journals::JournalService::new()?);
     app.manage(citations::CitationService::new()?);
     app.manage(formula_ocr::ModelDownload::default());
+    app.manage(updates::PendingUpdate::default());
     serve_frontend(app)?;
     open_window(app)?;
     Ok(())
@@ -160,9 +162,14 @@ fn main() {
             }
         }))
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .invoke_handler(tauri::generate_handler![
             citations::reference_lookup,
             local_data::save_text_export,
+            updates::desktop_info,
+            updates::open_data_folder,
+            updates::check_app_update,
+            updates::install_app_update,
             formula_ocr::formula_model_download_status,
             formula_ocr::start_formula_model_download,
             journals::journal_search,
@@ -175,12 +182,12 @@ fn main() {
                 let handle = app.handle().clone();
                 app.dialog()
                     .message(format!("启动失败：{error}"))
-                    .title("科研工具集")
+                    .title("OOP")
                     .kind(MessageDialogKind::Error)
                     .show(move |_| handle.exit(1));
             }
             Ok(())
         })
         .run(tauri::generate_context!())
-        .expect("failed to run 科研工具集");
+        .expect("failed to run OOP");
 }

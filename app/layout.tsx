@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: { default: "科研工具集", template: "%s · 科研工具集" },
+  title: { default: "OOP", template: "%s · OOP" },
   description: "生成参考文献，检索期刊信息，编辑 LaTeX 公式和表格。",
   icons: { icon: "/favicon.ico" },
 };

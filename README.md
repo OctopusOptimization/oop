@@ -1,4 +1,4 @@
-# 科研工具集
+# OOP
 
 批量生成 BibTeX、APA、MLA、Chicago、Harvard、IEEE 与 GB/T 7714 参考文献。输入可以是 DOI、arXiv、ISBN、PMID、网址、标题或已排版的列表。
 
@@ -15,7 +15,7 @@ npm run local
 
 ## Windows 桌面版
 
-解压 Windows x64 压缩包后，双击其中的 `科研工具集.exe`。程序自带界面和本地服务，内置 CSL 文件和期刊缩写表。外部文献检索和 easyScholar 查询需要联网。easyScholar 密钥可在桌面版期刊页单独配置。
+解压 Windows x64 压缩包后，双击其中的 `OOP.exe`。程序自带界面和本地服务，内置 CSL 文件和期刊缩写表。外部文献检索和 easyScholar 查询需要联网。easyScholar 密钥可在桌面版期刊页单独配置。
 
 在 Windows x64 上运行 `npm ci` 后，使用 `npm run package:windows` 构建免安装 ZIP。如已有匹配版本的 Electron 和 rcedit，可用 `npm run package:windows -- <Electron ZIP> <rcedit EXE>`。产物保存在 `outputs`，桌面版服务监听 `127.0.0.1`。
 

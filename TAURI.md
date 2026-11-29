@@ -1,6 +1,6 @@
-# 科研工具集 · Windows
+# OOP · Windows
 
-Windows x64 优先使用 `setup.exe` 安装到当前用户。便携版可解压整个 ZIP 后运行 `科研工具集.exe`。应用使用 Microsoft Edge WebView2 Runtime。引文和期刊的网络查询需要联网。
+Windows x64 优先使用 `setup.exe` 安装到当前用户。便携版可解压整个 ZIP 后运行 `OOP.exe`。应用使用 Microsoft Edge WebView2 Runtime。引文和期刊的网络查询需要联网。
 
 桌面版使用 Tauri 2 和系统 WebView2。Rust 处理引文检索、期刊检索、ISO 4 缩写匹配、新锐分区、Clarivate 和 easyScholar 查询。easyScholar 密钥通过 Windows DPAPI 加密后保存在安装目录下的 `data\settings`。
 
@@ -22,3 +22,9 @@ node scripts/package-tauri.mjs
 安装器与便携 ZIP 位于 `outputs`。打包安装器需要 Tauri CLI 和 NSIS，首次打包时 Tauri CLI 会准备 NSIS。
 
 打包脚本在构建时获取并校验分词器和两个 ONNX Runtime Web 运行文件。已有这些文件时，可用 `CITATION_STUDIO_OCR_MODEL_DIR` 指定它们的目录。
+
+## 发布更新
+
+在构建终端设置 Tauri 的 `TAURI_SIGNING_PRIVATE_KEY` 和 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`。打包脚本会签署 Windows 安装器，并在同一输出目录生成 `latest.json` 和安装器的 `.sig` 文件。私钥只用于构建签名。
+
+在 GitHub Releases 以 `v<版本号>` 发布同名安装器、签名和 `latest.json`。应用的「设置 → 软件更新」读取该发布清单，安装版会验证签名和版本后安装。便携版可检查版本并进入发布页。
