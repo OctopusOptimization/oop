@@ -1,9 +1,11 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod citations;
+mod documents;
 mod formula_ocr;
 mod journals;
 mod local_data;
+mod projects;
 mod text;
 mod updates;
 
@@ -36,9 +38,21 @@ async fn frontend(State(app): State<AppHandle>, request: Request) -> Response {
         return StatusCode::METHOD_NOT_ALLOWED.into_response();
     }
     let path = request.uri().path();
+    if let Some((project, image)) = documents::attachment_path(path) {
+        return documents::serve_attachment(
+            &app.state::<local_data::LocalData>().0,
+            project,
+            image,
+            request.method(),
+        )
+        .await;
+    }
     let entry = match path {
         "/" | "/journals" | "/journals/" | "/latex" | "/latex/" | "/tables" | "/tables/"
-        | "/settings" | "/settings/" => "index.html",
+        | "/settings" | "/settings/" | "/projects" | "/projects/" | "/tasks" | "/tasks/" => {
+            "index.html"
+        }
+        route if documents::valid_route(route) => "index.html",
         file if file.starts_with("/assets/") || file.starts_with("/styles/") => &file[1..],
         "/favicon.ico" | "/studio-icon.png" => &path[1..],
         _ => return StatusCode::NOT_FOUND.into_response(),
@@ -49,12 +63,12 @@ async fn frontend(State(app): State<AppHandle>, request: Request) -> Response {
     }
     let resolver = app.asset_resolver();
     let is_ocr_asset = entry.starts_with("assets/formula-ocr/");
-    if is_ocr_asset {
+    if is_ocr_asset || entry.starts_with("assets/vditor-") {
         // The asset resolver can fall back to index.html. Probe the exact embedded key.
         if !resolver.iter().any(|(key, _)| key.as_ref() == path) {
             return StatusCode::NOT_FOUND.into_response();
         }
-        if request.method() == Method::HEAD {
+        if is_ocr_asset && request.method() == Method::HEAD {
             return (
                 StatusCode::OK,
                 [
@@ -93,7 +107,7 @@ async fn frontend(State(app): State<AppHandle>, request: Request) -> Response {
         .header("Cross-Origin-Resource-Policy", "same-origin")
         .header(
             "Content-Security-Policy",
-            "frame-ancestors 'none'; object-src 'none'; base-uri 'none'",
+            "frame-ancestors 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; img-src 'self' data: blob:",
         )
         .body(if request.method() == Method::HEAD {
             Body::empty()
@@ -143,7 +157,9 @@ fn open_window(app: &AppHandle) -> tauri::Result<()> {
 }
 
 fn initialize(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
-    app.manage(local_data::LocalData::initialize(app)?);
+    let data = local_data::LocalData::initialize(app)?;
+    app.manage(projects::Projects::new(&data));
+    app.manage(data);
     app.manage(journals::JournalService::new()?);
     app.manage(citations::CitationService::new()?);
     app.manage(formula_ocr::ModelDownload::default());
@@ -166,6 +182,14 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             citations::reference_lookup,
             local_data::save_text_export,
+            projects::read_projects,
+            projects::change_projects,
+            documents::list_project_documents,
+            documents::read_project_document,
+            documents::create_project_document,
+            documents::save_project_document,
+            documents::attach_project_image,
+            documents::export_project_document,
             updates::desktop_info,
             updates::open_data_folder,
             updates::check_app_update,

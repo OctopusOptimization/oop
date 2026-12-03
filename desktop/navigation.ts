@@ -1,9 +1,10 @@
-const toolPaths = ["/", "/journals", "/latex", "/tables", "/settings"] as const;
+const toolPaths = ["/", "/journals", "/latex", "/tables", "/settings", "/tasks"] as const;
 type ToolPath = typeof toolPaths[number];
 const navigationEvent = "studio:navigation";
 
 function toolPath(pathname: string): ToolPath | undefined {
   const normalized = pathname.replace(/\/$/, "") || "/";
+  if (normalized === "/projects" || normalized.startsWith("/projects/")) return "/tasks";
   return toolPaths.find(path => path === normalized);
 }
 
@@ -21,7 +22,9 @@ export function subscribeToNavigation(update: () => void): () => void {
 }
 
 export function navigateToTool(url: URL): boolean {
-  if (url.origin !== window.location.origin || url.hash || !toolPath(url.pathname)) return false;
+  const path = toolPath(url.pathname);
+  if (url.origin !== window.location.origin || url.hash || !path) return false;
+  url.pathname = path;
   if (url.href !== window.location.href) {
     window.history.pushState(null, "", url);
     window.dispatchEvent(new Event(navigationEvent));

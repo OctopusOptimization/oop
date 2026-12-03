@@ -6,6 +6,7 @@ import "./settings.css";
 
 const storageKey = "oop.settings.v1";
 const startupTools = [
+  { path: "/tasks", label: "我的任务" },
   { path: "/", label: "引文生成" },
   { path: "/journals", label: "期刊检索" },
   { path: "/latex", label: "LaTeX 公式" },
@@ -24,9 +25,9 @@ type UpdateProgress =
 export function readPreferences(): Preferences {
   try {
     const saved: Partial<Preferences> = JSON.parse(localStorage.getItem(storageKey) ?? "{}") ?? {};
-    return { startup: startupTools.find(tool => tool.path === saved.startup)?.path ?? "/", autoCheck: saved.autoCheck === true };
+    return { startup: startupTools.find(tool => tool.path === saved.startup)?.path ?? "/tasks", autoCheck: saved.autoCheck === true };
   } catch {
-    return { startup: "/", autoCheck: false };
+    return { startup: "/tasks", autoCheck: false };
   }
 }
 

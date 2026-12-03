@@ -1,6 +1,6 @@
 [package]
 name = "research-tools-tauri"
-version = "0.8.0"
+version = "0.14.0"
 edition = "2021"
 default-run = "OOP"
 
@@ -20,6 +20,7 @@ open = "5"
 regex = "1"
 reqwest = { version = "0.13", default-features = false, features = ["json", "native-tls", "query"] }
 roxmltree = "0.21"
+rusqlite = { version = "0.39", features = ["bundled"] }
 scraper = "0.24"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
@@ -32,6 +33,7 @@ tempfile = "3"
 tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "time"] }
 tokio-util = { version = "0.7", features = ["io"] }
 unicode-normalization = "0.1"
+zip = { version = "9.9", default-features = false }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security_Cryptography", "Win32_System_Registry"] }

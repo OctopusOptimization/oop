@@ -164,11 +164,19 @@ pub async fn save_text_export(
         .map_err(|_| "无法写入安装目录下的 data\\downloads。")
 }
 
-fn save_export(directory: &Path, name: &str, text: &str) -> io::Result<String> {
+pub(crate) fn save_export(directory: &Path, name: &str, text: &str) -> io::Result<String> {
     fs::create_dir_all(directory)?;
     let mut staged = tempfile::NamedTempFile::new_in(directory)?;
     staged.write_all(text.as_bytes())?;
     staged.write_all(b"\n")?;
+    persist_unique(directory, name, staged)
+}
+
+pub(crate) fn persist_unique(
+    directory: &Path,
+    name: &str,
+    mut staged: tempfile::NamedTempFile,
+) -> io::Result<String> {
     let (stem, extension) = name.rsplit_once('.').expect("validated export name");
     for number in 0..10000 {
         let filename = if number == 0 {

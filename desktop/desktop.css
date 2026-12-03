@@ -12,3 +12,11 @@ html {
     min-height: 44px;
   }
 }
+
+@media (max-width: 999px) {
+  .studio-shell .tool-nav { flex-wrap: wrap; align-content: center; }
+}
+@media (max-width: 610px) {
+  .studio-shell .tool-nav { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .studio-shell .tool-nav a { padding-inline: 2px; }
+}

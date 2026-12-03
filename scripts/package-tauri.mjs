@@ -10,7 +10,7 @@ if (process.platform !== "win32" || process.arch !== "x64") {
 }
 
 const root = fileURLToPath(new URL("../", import.meta.url));
-const { version, productName, mainBinaryName, plugins } = JSON.parse(await readFile(path.join(root, "src-tauri", "tauri.conf.json"), "utf8"));
+const { version, productName, mainBinaryName, plugins, bundle } = JSON.parse(await readFile(path.join(root, "src-tauri", "tauri.conf.json"), "utf8"));
 const tauriCli = path.join(root, "node_modules/@tauri-apps/cli/tauri.js");
 const toolchain = path.join(process.env.LOCALAPPDATA, "CitationStudioTauriToolchain");
 const localCargo = path.join(toolchain, "cargo", "bin", "cargo.exe");
@@ -57,9 +57,11 @@ await cp(path.join(root, "src-tauri", "target", "release", "bundle", "nsis", `${
 await mkdir(portable);
 await cp(path.join(root, "src-tauri", "target", "release", `${mainBinaryName}.exe`), path.join(portable, `${productName}.exe`));
 await cp(path.join(root, "TAURI.md"), path.join(portable, "README.md"));
-await cp(path.join(root, "node_modules", "papaparse", "LICENSE"), path.join(portable, "PapaParse-LICENSE.txt"));
-await cp(path.join(root, "FORMULA-OCR-NOTICES.md"), path.join(portable, "FORMULA-OCR-NOTICES.md"));
-await cp(path.join(root, "FORMULA-OCR-APACHE-LICENSE.txt"), path.join(portable, "FORMULA-OCR-APACHE-LICENSE.txt"));
+for (const [source, target] of Object.entries(bundle.resources)) {
+  const destination = path.join(portable, target);
+  await mkdir(path.dirname(destination), { recursive: true });
+  await cp(path.resolve(root, "src-tauri", source), destination);
+}
 
 const archive = path.join(release, `${name}.zip`);
 run("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", `
