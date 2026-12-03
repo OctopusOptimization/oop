@@ -6,7 +6,7 @@ export const priorities = { low: "低", normal: "普通", high: "高" } as const
 export type Status = keyof typeof statuses;
 export type TaskPriority = keyof typeof priorities;
 export type TaskStep = { text: string; done: boolean };
-export type TaskList = { id: string; name: string; isDefault: boolean };
+export type TaskList = { id: string; name: string; isDefault: boolean; defaultGroupName?: string | null };
 export type TaskListGroup = { id: string; listId: string; name: string };
 export type TaskPlacement = { listId: string | null; groupId: string | null };
 export type TaskInput = {
@@ -32,7 +32,8 @@ export type Change =
   | { type: "setTaskStatus"; id: string; status: Status }
   | { type: "createTaskList"; name: string }
   | { type: "renameTaskList"; id: string; name: string }
-  | { type: "createTaskGroup"; listId: string; name: string };
+  | { type: "createTaskGroup"; listId: string; name: string }
+  | { type: "renameTaskGroup"; listId: string; groupId: string | null; name: string };
 
 let snapshot: Workspace | undefined;
 let reading: Promise<Workspace> | undefined;
@@ -69,7 +70,7 @@ export function changeProjects(change: Change): Promise<Workspace> {
 }
 
 export const dueGroups = [
-  ["overdue", "逾期"], ["today", "今天"], ["week", "未来七天"],
+  ["today", "今天"], ["overdue", "逾期"], ["week", "未来七天"],
   ["later", "稍后"], ["undated", "无截止日期"], ["completed", "已完成"],
 ] as const;
 export type DueGroup = typeof dueGroups[number][0];
@@ -92,12 +93,19 @@ function localDate(date: Date) {
     String(part).padStart(index === 0 ? 4 : 2, "0")).join("-");
 }
 
+function localTime(date: Date) {
+  return [date.getHours(), date.getMinutes()].map(part => String(part).padStart(2, "0")).join(":");
+}
+
+export function displayTaskTimestamp(date: Date) {
+  return `${localDate(date)} ${localTime(date)}`;
+}
+
 export function dueRange(at: Date) {
   const ahead = new Date(at);
   ahead.setDate(ahead.getDate() + 7);
   const today = localDate(at);
-  const time = [at.getHours(), at.getMinutes()].map(part => String(part).padStart(2, "0")).join(":");
-  return { today, now: `${today}T${time}`, weekEnds: localDate(ahead) };
+  return { today, now: `${today}T${localTime(at)}`, weekEnds: localDate(ahead) };
 }
 
 export function groupForTask(task: TaskInput, { today, now, weekEnds }: ReturnType<typeof dueRange>): DueGroup {

@@ -1,4 +1,4 @@
-const toolPaths = ["/", "/journals", "/latex", "/tables", "/settings", "/tasks"] as const;
+const toolPaths = ["/", "/journals", "/latex", "/tables", "/tasks"] as const;
 type ToolPath = typeof toolPaths[number];
 const navigationEvent = "studio:navigation";
 

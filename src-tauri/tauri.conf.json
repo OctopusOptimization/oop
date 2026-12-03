@@ -3,7 +3,7 @@
   "productName": "OOP",
   "mainBinaryName": "OOP",
   "identifier": "com.researchtools.tauriprototype",
-  "version": "0.14.0",
+  "version": "0.14.2",
   "build": { "frontendDist": "../dist-tauri" },
   "app": {
     "windows": [],
@@ -22,6 +22,8 @@
           "allow-list-project-documents", "allow-read-project-document", "allow-create-project-document",
           "allow-save-project-document", "allow-attach-project-image", "allow-export-project-document",
           "core:event:allow-listen", "core:event:allow-unlisten", "core:window:allow-destroy",
+          "core:window:allow-close", "core:window:allow-minimize", "core:window:allow-is-maximized",
+          "core:window:allow-start-dragging", "core:window:allow-internal-toggle-maximize", "core:window:allow-toggle-maximize",
           "allow-formula-model-download-status", "allow-start-formula-model-download",
           "allow-desktop-info", "allow-open-data-folder", "allow-check-app-update", "allow-install-app-update"
         ]

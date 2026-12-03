@@ -143,6 +143,7 @@ fn open_window(app: &AppHandle) -> tauri::Result<()> {
     WebviewWindowBuilder::new(app, "main", WebviewUrl::External(origin))
         .data_directory(app.state::<local_data::LocalData>().0.join("webview"))
         .title("OOP")
+        .decorations(false)
         .inner_size(1240.0, 880.0)
         .min_inner_size(420.0, 520.0)
         .on_navigation(move |url| url.origin() == allowed_origin)

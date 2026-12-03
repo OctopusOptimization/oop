@@ -199,16 +199,17 @@ export default function CitationStudio() {
 
   return (
     <>
-      <StudioHeader active="citations">
-        <button type="button" className="quiet help-button" onClick={() => setShowHelp(true)}>
-          <ButtonIcon><CircleHelp size={17} /></ButtonIcon>使用说明
-        </button>
-      </StudioHeader>
+      <StudioHeader active="citations" />
 
       <main className="frame main">
-        <section className="tool-intro" aria-labelledby="citation-title">
-          <h1 id="citation-title">引文生成</h1>
-          <p>按 DOI 或文献标题检索，也可导入整份参考文献。</p>
+        <section className="tool-intro citation-intro" aria-labelledby="citation-title">
+          <div>
+            <h1 id="citation-title">引文生成</h1>
+            <p>按 DOI 或文献标题检索，也可导入整份参考文献。</p>
+          </div>
+          <button type="button" className="quiet" aria-haspopup="dialog" onClick={() => setShowHelp(true)}>
+            <ButtonIcon><CircleHelp size={17} /></ButtonIcon>使用说明
+          </button>
         </section>
 
         <div className="workspace">

@@ -315,7 +315,7 @@
   background: var(--field);
 }
 .dialogActions { display: flex; justify-content: flex-end; gap: 8px; }
-.nameError { margin: 0; color: #912f2f; font-size: .84rem; }
+.nameError { margin: 0; color: var(--danger-ink); font-size: .84rem; }
 
 @media (hover: none), (pointer: coarse) {
   .favoriteActions { visibility: visible; opacity: 1; }
@@ -431,7 +431,7 @@
 .rendered :global(.katex-display) { margin: 0; }
 .empty, .error { margin: 12px 15px; color: var(--muted); font-size: .9rem; overflow-wrap: anywhere; }
 .preview .empty { text-align: center; }
-.error strong { color: #912f2f; }
+.error strong { color: var(--danger-ink); }
 .error p { margin: 5px 0 0; font-family: var(--mono); }
 
 @media (max-width: 780px) {

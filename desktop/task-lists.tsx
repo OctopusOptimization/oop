@@ -10,6 +10,7 @@ export function TaskPlacementFields({ lists, groups, initial }: {
 }) {
   const [listId, setListId] = useState(initial.listId ?? lists.find(list => list.isDefault)?.id ?? "");
   const [groupId, setGroupId] = useState(initial.groupId ?? "");
+  const defaultGroup = lists.find(list => list.id === listId)?.defaultGroupName ?? defaultTaskGroupName;
   const availableGroups = groups.filter(group => group.listId === listId);
   return <div className="task-placement-fields">
     <label>所属清单<select name="taskList" value={listId} onChange={event => { setListId(event.target.value); setGroupId(""); }}>
@@ -17,7 +18,7 @@ export function TaskPlacementFields({ lists, groups, initial }: {
     </select></label>
     <label>所属分组<select name="taskGroup" value={groupId}
       onChange={event => setGroupId(event.target.value)}>
-      <option value="">{defaultTaskGroupName}</option>
+      <option value="">{defaultGroup}</option>
       {availableGroups.map(group => <option key={group.id} value={group.id}>{group.name}</option>)}
     </select></label>
   </div>;

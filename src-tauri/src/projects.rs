@@ -17,8 +17,10 @@ const MIGRATION_5: &str = include_str!("projects-v5.sql");
 const MIGRATION_6: &str = include_str!("projects-v6.sql");
 const MIGRATION_7: &str = include_str!("projects-v7.sql");
 const MIGRATION_8: &str = include_str!("projects-v8.sql");
+const MIGRATION_9: &str = include_str!("projects-v9.sql");
 const DATABASE_ERROR: &str = "无法读写项目数据库，请检查安装目录权限后重试。";
 const PROJECT_ID: &str = "lower(hex(randomblob(16)))";
+const DEFAULT_TASK_GROUP: &str = "默认分组";
 
 #[derive(Clone)]
 pub struct Projects {
@@ -60,7 +62,7 @@ impl Projects {
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .map_err(|_| DATABASE_ERROR)?;
         let migrations = [
-            MIGRATION_1, MIGRATION_2, MIGRATION_3, MIGRATION_4, MIGRATION_5, MIGRATION_6, MIGRATION_7, MIGRATION_8,
+            MIGRATION_1, MIGRATION_2, MIGRATION_3, MIGRATION_4, MIGRATION_5, MIGRATION_6, MIGRATION_7, MIGRATION_8, MIGRATION_9,
         ];
         if version as usize > migrations.len() {
             return Err("项目数据库由较新版本的 OOP 创建，请用新版打开。");
@@ -112,6 +114,7 @@ struct TaskList {
     id: String,
     name: String,
     is_default: bool,
+    default_group_name: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -249,6 +252,7 @@ pub enum Change {
     CreateTaskList { name: String },
     RenameTaskList { id: String, name: String },
     CreateTaskGroup { list_id: String, name: String },
+    RenameTaskGroup { list_id: String, group_id: Option<String>, name: String },
 }
 
 fn read_workspace(db: &Connection) -> rusqlite::Result<Workspace> {
@@ -292,10 +296,10 @@ fn read_workspace(db: &Connection) -> rusqlite::Result<Workspace> {
             })
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
-    let mut lists = db.prepare("SELECT id, name, is_default
+    let mut lists = db.prepare("SELECT id, name, is_default, default_group_name
         FROM task_lists ORDER BY is_default DESC, created_at, id")?;
     let task_lists = lists.query_map([], |row| Ok(TaskList {
-        id: row.get(0)?, name: row.get(1)?, is_default: row.get(2)?,
+        id: row.get(0)?, name: row.get(1)?, is_default: row.get(2)?, default_group_name: row.get(3)?,
     }))?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     let mut groups = db.prepare("SELECT id, list_id, name FROM task_list_groups ORDER BY created_at, id")?;
@@ -425,9 +429,25 @@ fn apply_change(db: &Connection, change: Change) -> Result<(), &'static str> {
         Change::CreateTaskGroup { list_id, name } => {
             let name = required(&name, 60, "分组名称需为 1 至 60 个字符。")?;
             let changed = db.execute(&format!("INSERT INTO task_list_groups (id, list_id, name)
-                SELECT {PROJECT_ID}, id, ?2 FROM task_lists WHERE id = ?1 ON CONFLICT(list_id, name) DO NOTHING"),
-                params![list_id, name]).map_err(|_| DATABASE_ERROR)?;
+                SELECT {PROJECT_ID}, id, ?2 FROM task_lists WHERE id = ?1 AND COALESCE(default_group_name, ?3) COLLATE NOCASE <> ?2
+                ON CONFLICT(list_id, name) DO NOTHING"),
+                params![list_id, name, DEFAULT_TASK_GROUP]).map_err(|_| DATABASE_ERROR)?;
             return (changed == 1).then_some(()).ok_or("清单不存在，或已有同名分组。");
+        }
+        Change::RenameTaskGroup { list_id, group_id, name } => {
+            let name = required(&name, 60, "分组名称需为 1 至 60 个字符。")?;
+            let changed = if let Some(id) = group_id {
+                db.execute("UPDATE task_list_groups SET name = ?3 WHERE id = ?2 AND list_id = ?1
+                    AND (name = ?3 OR EXISTS (SELECT 1 FROM task_lists WHERE id = ?1 AND COALESCE(default_group_name, ?4) COLLATE NOCASE <> ?3))
+                    AND NOT EXISTS (SELECT 1 FROM task_list_groups WHERE list_id = ?1 AND name = ?3 AND id <> ?2)",
+                    params![list_id, id, name, DEFAULT_TASK_GROUP])
+            } else {
+                db.execute("UPDATE task_lists SET default_group_name = ?2 WHERE id = ?1
+                    AND (COALESCE(default_group_name, ?3) = ?2 OR NOT EXISTS
+                        (SELECT 1 FROM task_list_groups WHERE list_id = ?1 AND name = ?2))",
+                    params![list_id, name, DEFAULT_TASK_GROUP])
+            }.map_err(|_| DATABASE_ERROR)?;
+            return (changed == 1).then_some(()).ok_or("分组不存在，或当前清单已有同名分组。");
         }
     }.map_err(|_| DATABASE_ERROR)?;
     if changed == 0 {
@@ -457,4 +477,44 @@ pub async fn change_projects(
             Ok(snapshot)
         })
         .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn renames_default_and_custom_groups_in_a_v8_workspace() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Projects::new(&LocalData(directory.path().to_path_buf()));
+        let old = Connection::open(&store.file).unwrap();
+        for migration in [
+            MIGRATION_1, MIGRATION_2, MIGRATION_3, MIGRATION_4, MIGRATION_5, MIGRATION_6,
+            MIGRATION_7, MIGRATION_8,
+        ] {
+            old.execute_batch(migration).unwrap();
+        }
+        old.pragma_update(None, "user_version", 8).unwrap();
+        let list: String = old.query_row("SELECT id FROM task_lists WHERE is_default = 1", [], |row| row.get(0)).unwrap();
+        old.execute("INSERT INTO task_list_groups (id, list_id, name) VALUES ('group-1', ?1, 'Drafts')", [&list]).unwrap();
+        old.execute("INSERT INTO project_tasks (id, title, task_list_id, task_group_id) VALUES
+            ('task-1', 'Task with group', ?1, 'group-1'), ('task-2', 'Task in default group', ?1, NULL)", [&list]).unwrap();
+        drop(old);
+
+        let db = store.open().unwrap();
+        let rename = |group: Option<&str>, name: &str| apply_change(&db, Change::RenameTaskGroup {
+            list_id: list.clone(), group_id: group.map(str::to_owned), name: name.to_owned(),
+        });
+        assert!(read_workspace(&db).unwrap().task_lists[0].default_group_name.is_none());
+        assert!(rename(None, "drafts").is_err());
+        rename(None, "Inbox").unwrap();
+        assert!(rename(Some("group-1"), "inbox").is_err());
+        assert!(apply_change(&db, Change::CreateTaskGroup { list_id: list.clone(), name: "INBOX".into() }).is_err());
+        rename(Some("group-1"), "Manuscripts").unwrap();
+        let workspace = read_workspace(&db).unwrap();
+        assert_eq!(workspace.task_lists[0].default_group_name.as_deref(), Some("Inbox"));
+        assert_eq!(workspace.task_groups[0].name, "Manuscripts");
+        assert_eq!(workspace.tasks.iter().find(|task| task.id == "task-1").unwrap().group_id.as_deref(), Some("group-1"));
+        assert!(workspace.tasks.iter().find(|task| task.id == "task-2").unwrap().group_id.is_none());
+    }
 }

@@ -1,14 +1,63 @@
-import { useRef, useState } from "react";
-import { ListChecks, Plus, X } from "lucide-react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
+import { Check, ListChecks, Plus, X } from "lucide-react";
 import type { TaskStep } from "./project-data";
 
-const checklistLimit = 50;
+export const checklistLimit = 50;
+const stepTextLimit = 160;
 
 export function readTaskChecklist(fields: FormData): TaskStep[] {
   return fields.getAll("checklistId").map(id => ({
     text: String(fields.get("checklistText." + id) ?? "").trim(),
     done: fields.has("checklistDone." + id),
   }));
+}
+
+export function QuickTaskStep({ disabled, onSave, onClose }: {
+  disabled: boolean; onSave: (text: string) => Promise<void>; onClose: () => void;
+}) {
+  const input = useRef<HTMLInputElement>(null);
+  const submitted = useRef(false);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+
+  useEffect(() => { input.current?.focus(); }, []);
+
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (disabled || submitted.current) return;
+    const text = input.current?.value.trim();
+    if (!text) return setError("请输入检查项内容。");
+    submitted.current = true;
+    setSaving(true);
+    setError("");
+    try {
+      await onSave(text);
+      onClose();
+    } catch (reason) {
+      submitted.current = false;
+      setSaving(false);
+      setError(typeof reason === "string" ? reason : "保存检查项失败，请重试。");
+      input.current?.focus();
+    }
+  }
+
+  return <form className="task-table-step-form" onSubmit={event => void submit(event)} onKeyDown={event => {
+    if (event.key === "Escape" && !saving && !event.nativeEvent.isComposing) {
+      event.preventDefault();
+      event.stopPropagation();
+      onClose();
+    }
+  }}>
+    <input ref={input} type="text" aria-label="检查项内容" placeholder="输入检查项" maxLength={stepTextLimit}
+      required readOnly={saving || disabled} />
+    <button type="submit" disabled={saving || disabled} aria-label="保存检查项" title="保存检查项">
+      <Check size={15} aria-hidden="true" />
+    </button>
+    <button type="button" disabled={saving} aria-label="取消新增检查项" title="取消新增检查项" onClick={onClose}>
+      <X size={15} aria-hidden="true" />
+    </button>
+    {error && <span className="task-table-step-error" role="alert">{error}</span>}
+  </form>;
 }
 
 export function TaskChecklist({ initial, onChange }: { initial?: TaskStep[]; onChange?: () => void }) {
@@ -39,7 +88,7 @@ export function TaskChecklist({ initial, onChange }: { initial?: TaskStep[]; onC
             const done = event.target.checked;
             setSteps(current => current.map(item => item.key === step.key ? { ...item, done } : item));
           }} />
-        <input name={"checklistText." + step.key} defaultValue={step.text} maxLength={160} required
+        <input name={"checklistText." + step.key} defaultValue={step.text} maxLength={stepTextLimit} required
           aria-label={`第 ${index + 1} 项内容`} placeholder="输入要完成的步骤" ref={input => {
             if (!input || focusKey.current !== step.key) return;
             focusKey.current = null;

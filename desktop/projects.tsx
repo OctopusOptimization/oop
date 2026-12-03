@@ -56,9 +56,9 @@ function TaskTimestamp({ label, value }: { label: string; value: string }) {
   return <div><dt>{label}</dt><dd><time dateTime={date.toISOString()}>{timestampFormat.format(date)}</time></dd></div>;
 }
 
-const dockedTaskView = "(min-width: 1080px)";
+const dockedTaskView = "(min-width: 960px)";
 
-function EditDialog({ form, close, save, docked = false, cancel = close, onChange, catalog }: {
+function EditDialog({ form, close, save, docked = false, cancel = close, onChange, catalog, taskDefaultDueTime = defaultDueTime }: {
   form: Editor;
   close: () => void;
   cancel?: () => void;
@@ -66,13 +66,15 @@ function EditDialog({ form, close, save, docked = false, cancel = close, onChang
   docked?: boolean;
   onChange?: () => void;
   catalog?: Pick<Workspace, "taskLists" | "taskGroups">;
+  taskDefaultDueTime?: string;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const taskName = useRef<HTMLInputElement>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const task = form.kind === "task" ? form.task ?? blankTask : undefined;
-  const [dueDate, setDueDate] = useState(() => task?.due?.slice(0, 10) ?? "");
+  const [dueDate, setDueDate] = useState(() => form.kind === "task" && !form.task
+    ? dueRange(new Date()).today : task?.due?.slice(0, 10) ?? "");
   const project = form.kind === "project" ? form.project : undefined;
   const label = form.kind === "project" ? (project ? "编辑项目" : "新建项目") : (form.task ? "任务详情" : "新建任务");
   const focusTaskName = form.kind === "task" && !form.task;
@@ -113,7 +115,7 @@ function EditDialog({ form, close, save, docked = false, cancel = close, onChang
       if (!title) return setError("请输入任务标题。");
       const date = field("due");
       const input: TaskInput = {
-        title, description, due: date ? `${date}T${field("dueTime") || defaultDueTime}` : null,
+        title, description, due: date ? `${date}T${field("dueTime") || taskDefaultDueTime}` : null,
         status: field("status") as Status, priority: field("priority") as TaskPriority,
         checklist: readTaskChecklist(fields),
       };
@@ -163,9 +165,9 @@ function EditDialog({ form, close, save, docked = false, cancel = close, onChang
           <label>状态<select name="status" defaultValue={task.status}>{optionList(statuses)}</select></label>
           <label>优先级<select name="priority" defaultValue={task.priority}>{optionList(priorities)}</select></label>
           <div className="research-deadline-fields">
-            <label>截止日期<input name="due" type="date" value={dueDate} max="9999-12-31" onChange={event => setDueDate(event.target.value)} /></label>
+            <label>截止日期<input name="due" type="date" value={dueDate} max="9999-12-31" onInput={event => setDueDate(event.currentTarget.value)} /></label>
             <label>截止时间<input name="dueTime" type="time" step="60" disabled={!dueDate}
-              defaultValue={task.due ? normalizeTaskDue(task.due).slice(11) : defaultDueTime} /></label>
+              defaultValue={task.due ? normalizeTaskDue(task.due).slice(11) : taskDefaultDueTime} /></label>
           </div>
         </div>}
         <label>{task ? "任务说明" : "描述"}<textarea name="description" rows={task ? 3 : 4} maxLength={4000}
@@ -221,11 +223,11 @@ function TaskRow({ task, project, disabled, now, showProject, setStatus, edit }:
       </div>}
     </div>
     <div className="research-task-meta">
-      {task.priority !== "normal" && <span className="research-priority" data-high={task.priority === "high"}>
+      {task.priority !== "normal" && <span className="task-priority" data-tone={task.priority}>
         {priorities[task.priority]}优先级
       </span>}
       {task.due && <time dateTime={normalizeTaskDue(task.due)} data-overdue={isTaskOverdue(task, now)}>{displayTaskDue(task.due)}</time>}
-      <select aria-label={task.title + " 的状态"} value={task.status} disabled={disabled || project?.archived}
+      <select className="task-status" data-tone={task.status} aria-label={task.title + " 的状态"} value={task.status} disabled={disabled || project?.archived}
         onChange={event => setStatus(event.target.value as Status)}>
         {optionList(statuses)}
       </select>
@@ -242,7 +244,7 @@ function TaskSection({ title, tasks, renderTask, empty, tone }: {
   const [limit, setLimit] = useState(taskBatchSize);
   const remaining = tasks.length - limit;
   return <section className="research-panel research-task-section" aria-label={title}>
-    <h2 data-tone={tone}>{title}<span>{tasks.length}</span></h2>
+    <h2 data-tone={tone}>{title}{tasks.length > 0 && <span>{tasks.length}</span>}</h2>
     {tasks.length ? <ul className="research-list">{tasks.slice(0, limit).map(renderTask)}</ul>
       : <p className="research-empty">{empty}</p>}
     {remaining > 0 && <div className="research-list-more">
@@ -253,19 +255,21 @@ function TaskSection({ title, tasks, renderTask, empty, tone }: {
   </section>;
 }
 
-function TaskWorkspace({ tasks, projectsById, projects, lists, listGroups, dates, working, newTask, createCollection, renameList,
-  renderTask, selected, openTask, updateStatus, setStep }: {
+function TaskWorkspace({ tasks, projectsById, projects, lists, listGroups, dates, working, newTask, createCollection, renameList, renameTaskGroup,
+  renderTask, selected, openTask, updateStatus, setStep, addStep }: {
   tasks: Task[]; projectsById: Map<string, Project>; projects: Project[]; dates: ReturnType<typeof dueRange>;
   lists: TaskList[]; listGroups: TaskListGroup[];
   working: boolean;
   newTask: (placement: TaskPlacement) => void;
   createCollection: (name: string, listId?: string) => Promise<string | undefined>;
   renameList: (id: string, name: string) => Promise<void>;
+  renameTaskGroup: (listId: string, groupId: string | null, name: string) => Promise<void>;
   renderTask: (task: Task) => ReactNode;
   selected?: string;
   openTask: (task: Task) => void;
   updateStatus: (task: Task, status: Status) => void;
   setStep: (task: Task, index: number) => void;
+  addStep: (task: Task, text: string) => Promise<void>;
 }) {
   const [listSelection, setListSelection] = useState("all");
   const [listGrouping, setListGrouping] = useState<TaskTableOptions["groupBy"]>("custom");
@@ -277,7 +281,7 @@ function TaskWorkspace({ tasks, projectsById, projects, lists, listGroups, dates
   const [status, setStatus] = useState<Status | "all">("all");
   const [priority, setPriority] = useState<TaskPriority | "all">("all");
   const [tableOptions, setTableOptions] = useState(readTaskTableOptions);
-  const { sort, columns } = tableOptions;
+  const { sort, columns, widths } = tableOptions;
   useEffect(() => { saveTaskTableOptions(tableOptions); }, [tableOptions]);
   const activeList = lists.find(list => list.id === listSelection);
   const defaultListId = lists.find(list => list.isDefault)?.id;
@@ -315,16 +319,17 @@ function TaskWorkspace({ tasks, projectsById, projects, lists, listGroups, dates
       for (const list of shownLists) {
         const prefix = activeList || lists.length === 1 ? "" : list.name + " · ";
         const id = defaultKey(list.id);
-        groups.set(id, { id, title: prefix + defaultTaskGroupName, tasks: [], placement: { listId: list.id, groupId: null } });
+        const defaultName = list.defaultGroupName ?? defaultTaskGroupName;
+        groups.set(id, { id, title: prefix + defaultName, name: defaultName, tasks: [], placement: { listId: list.id, groupId: null } });
         for (const group of groupsByList.get(list.id) ?? []) {
-          groups.set(group.id, { id: group.id, title: prefix + group.name, tasks: [], placement: { listId: list.id, groupId: group.id } });
+          groups.set(group.id, { id: group.id, title: prefix + group.name, name: group.name, tasks: [], placement: { listId: list.id, groupId: group.id } });
         }
       }
     } else {
       const labels: ReadonlyArray<readonly [string, string]> = groupBy === "due" ? dueGroups : groupBy === "status" ? Object.entries(statuses) :
         groupBy === "list" ? lists.map(list => [list.id, list.name] as const) :
         groupBy === "source" ? [["independent", "独立任务"], ...projects.map(project => [project.id, project.name] as const)] : [["all", "全部任务"]];
-      for (const [id, title] of labels) groups.set(id, { id, title, tasks: [] });
+      for (const [id, title] of labels) groups.set(id, { id, title, name: groupBy === "list" ? title : undefined, tasks: [] });
     }
     for (const task of grouped.matching) {
       const listId = task.listId ?? defaultListId ?? "";
@@ -351,50 +356,58 @@ function TaskWorkspace({ tasks, projectsById, projects, lists, listGroups, dates
   }
 
   return <>
-    <div className="task-list-strip" role="group" aria-label="任务清单">
-      <button type="button" aria-pressed={listSelection === "all"} onClick={() => selectList("all")}>全部任务</button>
-      {lists.map(list => <button type="button" key={list.id} aria-pressed={listSelection === list.id}
-        onClick={() => selectList(list.id)}>{list.name}</button>)}
-      <button className="task-list-create" type="button" disabled={working} onClick={() => setCollectionAction("list")}>
-        <Plus size={15} aria-hidden="true" /> 新建清单
-      </button>
-      {activeList && <button className="task-list-rename" type="button" disabled={working} onClick={() => setCollectionAction("rename")}>
-        <Pencil size={14} aria-hidden="true" /> 重命名清单
-      </button>}
-    </div>
-    <div className="research-workspace-tools">
-      <label className="research-search"><Search size={16} aria-hidden="true" />
-        <input type="search" aria-label="搜索任务" placeholder="搜索任务" value={query} onChange={event => setQuery(event.target.value)} />
-      </label>
-      <select className="research-scope" aria-label="任务来源" value={scope} onChange={event => setScope(event.target.value)}>
-        <option value="all">全部来源</option>
-        <option value="independent">独立任务</option>
-        {projects.map(project => <option key={project.id} value={project.id}>{project.name}</option>)}
-      </select>
-      <select className="research-scope" aria-label="任务状态" value={status} onChange={event => setStatus(event.target.value as Status | "all")}>
-        <option value="all">全部状态</option>{optionList(statuses)}
-      </select>
-      <select className="research-scope" aria-label="任务优先级" value={priority}
-        onChange={event => setPriority(event.target.value as TaskPriority | "all")}>
-        <option value="all">全部优先级</option>{optionList(priorities)}
-      </select>
-      <div className="research-view-switch" role="group" aria-label="任务视图">
-        <button type="button" aria-pressed={view === "list"} onClick={() => setView("list")}><List size={16} /> 列表</button>
-        <button type="button" aria-pressed={view === "board"} onClick={() => setView("board")}><LayoutGrid size={16} /> 看板</button>
+    <div className="task-controls">
+      <div className="task-list-strip">
+        <div className="task-list-tabs" role="group" aria-label="任务清单">
+          <button type="button" aria-pressed={listSelection === "all"} onClick={() => selectList("all")}>全部任务</button>
+          {lists.map(list => <button type="button" key={list.id} aria-pressed={listSelection === list.id}
+            onClick={() => selectList(list.id)}>{list.name}</button>)}
+          <button type="button" disabled={working} onClick={() => setCollectionAction("list")}>
+            <Plus size={15} aria-hidden="true" /> 新建清单
+          </button>
+          {activeList && <button type="button" disabled={working} onClick={() => setCollectionAction("rename")}>
+            <Pencil size={14} aria-hidden="true" /> 重命名清单
+          </button>}
+        </div>
+        <button className="button primary research-full-add" type="button" disabled={working}
+          onClick={() => { newTask(placement); if (projectId) setScope("all"); }}>
+          <Plus size={16} aria-hidden="true" /> 新建任务
+        </button>
       </div>
-      <button className="button primary research-full-add" type="button" disabled={working} onClick={() => { newTask(placement); if (projectId) setScope("all"); }}>
-        <Plus size={17} aria-hidden="true" /> 新建任务
-      </button>
-    </div>
-    <div className="research-filters research-date-filters" role="group" aria-label="按截止日期筛选">
-      <button type="button" aria-pressed={filter === "all"} onClick={() => setFilter("all")}>全部<span>{grouped.total}</span></button>
-      {dueGroups.map(([id, title]) => <button type="button" key={id} aria-pressed={filter === id} data-tone={id}
-        onClick={() => setFilter(id)}>{title}<span>{grouped.groups.get(id)?.length ?? 0}</span></button>)}
+      <div className="task-date-filters" role="group" aria-label="按截止日期筛选">
+        {([["all", "全部"], ...dueGroups] as const).map(([id, title]) => {
+          const count = id === "all" ? grouped.total : grouped.groups.get(id)?.length ?? 0;
+          return <button type="button" key={id} aria-pressed={filter === id} data-tone={id} onClick={() => setFilter(id)}>
+            {title}{count > 0 && <span className="task-filter-count">{count}</span>}
+          </button>;
+        })}
+      </div>
+      <div className="research-workspace-tools">
+        <label className="research-search"><Search size={16} aria-hidden="true" />
+          <input type="search" aria-label="搜索任务" placeholder="搜索任务" value={query} onChange={event => setQuery(event.target.value)} />
+        </label>
+        <select className="research-scope" aria-label="任务来源" value={scope} onChange={event => setScope(event.target.value)}>
+          <option value="all">全部来源</option>
+          <option value="independent">独立任务</option>
+          {projects.map(project => <option key={project.id} value={project.id}>{project.name}</option>)}
+        </select>
+        <select className="research-scope" aria-label="任务状态" value={status} onChange={event => setStatus(event.target.value as Status | "all")}>
+          <option value="all">全部状态</option>{optionList(statuses)}
+        </select>
+        <select className="research-scope" aria-label="任务优先级" value={priority}
+          onChange={event => setPriority(event.target.value as TaskPriority | "all")}>
+          <option value="all">全部优先级</option>{optionList(priorities)}
+        </select>
+        <div className="research-view-switch" role="group" aria-label="任务视图">
+          <button type="button" aria-pressed={view === "list"} onClick={() => setView("list")}><List size={16} /> 列表</button>
+          <button type="button" aria-pressed={view === "board"} onClick={() => setView("board")}><LayoutGrid size={16} /> 看板</button>
+        </div>
+      </div>
     </div>
     {view === "board" ? <div className="research-board" aria-label="任务看板">
       {Object.entries(statuses).map(([id, title]) => <TaskSection key={id} title={title} tone={id}
         tasks={grouped.matching.filter(task => task.status === id)} renderTask={renderTask} empty="暂无任务。" />)}
-    </div> : <>
+    </div> : <div className="task-list-panel">
       <div className="task-table-options" role="group" aria-label="列表显示设置">
         <label>分组<select aria-label="列表分组" value={groupBy} onChange={event => {
           const grouping = event.target.value as typeof groupBy;
@@ -421,14 +434,20 @@ function TaskWorkspace({ tasks, projectsById, projects, lists, listGroups, dates
         </button>}
       </div>
       {tableGroups.length > 0 ? <TaskTable key={listSelection} groups={tableGroups} columns={columns} now={dates.now} projects={projectsById}
-        listNames={listNames} defaultListId={defaultListId} selected={selected} working={working} openTask={openTask} setStatus={updateStatus} setStep={setStep}
+        widths={widths} onResize={next => setTableOptions(current => ({
+          ...current, widths: { ...current.widths, ...next },
+        }))}
+        listNames={listNames} defaultListId={defaultListId} selected={selected} working={working} openTask={openTask} setStatus={updateStatus}
+        setStep={setStep} addStep={addStep}
+        renameGroup={(group, name) => group.placement?.listId
+          ? renameTaskGroup(group.placement.listId, group.placement.groupId, name) : renameList(group.id, name)}
         groupFooter={group => <button className="task-group-add" type="button" disabled={working} aria-label={`在${group.title}新建任务`}
           onClick={() => { newTask(group.placement ?? defaultTaskPlacement); if (projectId) setScope("all"); }}>
           <Plus size={15} aria-hidden="true" /> 新建任务
         </button>} /> :
-        <p className="research-empty research-panel">{query.trim() || scope !== "all" || status !== "all" || priority !== "all" || filter !== "all"
+        <p className="research-empty">{query.trim() || scope !== "all" || status !== "all" || priority !== "all" || filter !== "all"
           ? "没有匹配的任务。" : "暂无任务。可直接添加独立任务，或在新建时选择所属项目。"}</p>}
-    </>}
+    </div>}
     {collectionAction && <TaskListDialog
       group={collectionAction === "group" && groupCreationListId ? { lists, listId: groupCreationListId } : undefined}
       initialName={collectionAction === "rename" ? activeList?.name : undefined}
@@ -483,8 +502,9 @@ function ProjectDirectory({ projects, tasksByProject }: { projects: Project[]; t
   </>;
 }
 
-export function ResearchProjects({ projectId, allTasks, documents, documentId, projectTasksView }: {
+export function ResearchProjects({ projectId, allTasks, documents, documentId, projectTasksView, taskDefaultDueTime }: {
   projectId?: string; allTasks: boolean; documents?: boolean; documentId?: string; projectTasksView?: boolean;
+  taskDefaultDueTime?: string;
 }) {
   const { workspace: data, projectsById, tasksByProject } = useSyncExternalStore(subscribeProjects, getWorkspaceIndex);
   const [problem, setProblem] = useState("");
@@ -578,10 +598,18 @@ export function ResearchProjects({ projectId, allTasks, documents, documentId, p
     perform({ type: "setTaskStatus", id: task.id, status });
   }
 
-  function setStep(task: Task, index: number) {
+  function saveChecklist(task: Task, checklist: Task["checklist"]) {
     const { title, description, due, status, priority } = task;
+    return save({ type: "editTask", id: task.id, task: { title, description, due, status, priority, checklist } });
+  }
+
+  function setStep(task: Task, index: number) {
     const checklist = task.checklist.map((step, position) => position === index ? { ...step, done: !step.done } : step);
-    perform({ type: "editTask", id: task.id, task: { title, description, due, status, priority, checklist } });
+    void saveChecklist(task, checklist).catch(error => setProblem(errorMessage(error)));
+  }
+
+  function addStep(task: Task, text: string) {
+    return saveChecklist(task, [...task.checklist, { text, done: false }]);
   }
 
   async function createCollection(name: string, listId?: string) {
@@ -610,13 +638,13 @@ export function ResearchProjects({ projectId, allTasks, documents, documentId, p
   </>;
 
   const upcoming = projectTasks.filter(task => task.status !== "done" && task.due && task.due.slice(0, 10) <= dates.weekEnds).slice(0, 5);
-  const title = allTasks ? "我的任务" : project?.name ?? (projectId ? "项目详情" : "科研项目");
+  const title = allTasks ? "任务" : project?.name ?? (projectId ? "项目详情" : "科研项目");
 
   return <>
     <StudioHeader active={allTasks ? "tasks" : "projects"} />
     <main className="frame main research-main" data-page={allTasks ? "tasks" : projectId ? "project" : "projects"}>
       {projectId && <Link className="research-back" href="/projects"><ArrowLeft size={16} /> 科研项目</Link>}
-      <header className="research-page-heading tool-intro">
+      <header className={allTasks ? "research-page-heading tool-intro desktop-section-heading" : "research-page-heading tool-intro"}>
         <div>
           <h1>{title}</h1>
           {project?.description && <p className="research-description">{project.description}</p>}
@@ -647,9 +675,10 @@ export function ResearchProjects({ projectId, allTasks, documents, documentId, p
             dates={dates} working={working} selected={selected}
             newTask={placement => openEditor({ kind: "task", projectId: null, placement })}
             createCollection={createCollection} renameList={(id, name) => save({ type: "renameTaskList", id, name })}
+            renameTaskGroup={(listId, groupId, name) => save({ type: "renameTaskGroup", listId, groupId, name })}
             renderTask={task => taskRow(task, task.projectId ? projectsById.get(task.projectId) : undefined, true)}
             openTask={task => openTask(task, task.projectId ? projectsById.get(task.projectId) : undefined)}
-            updateStatus={setTaskStatus} setStep={setStep} />
+            updateStatus={setTaskStatus} setStep={setStep} addStep={addStep} />
         </div>
         {dockedEditor && <EditDialog key={selected} form={dockedEditor} catalog={data} docked
           onChange={() => { dirtyTask.current = true; }}
@@ -685,7 +714,8 @@ export function ResearchProjects({ projectId, allTasks, documents, documentId, p
             tasks={projectTasks.filter(task => task.status === id)} renderTask={task => taskRow(task, project)} />)}
         </div>}
       </>}
-      {editor && !dockedEditor && <EditDialog form={editor} catalog={data} close={() => setEditor(undefined)} save={save} />}
+      {editor && !dockedEditor && <EditDialog form={editor} catalog={data} taskDefaultDueTime={taskDefaultDueTime}
+        close={() => setEditor(undefined)} save={save} />}
     </main>
   </>;
 }
