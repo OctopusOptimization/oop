@@ -3486,7 +3486,7 @@ dependencies = [
 
 [[package]]
 name = "research-tools-tauri"
-version = "0.14.2"
+version = "0.14.7"
 dependencies = [
  "axum",
  "chrono",

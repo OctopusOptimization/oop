@@ -7,7 +7,7 @@ use std::{
     sync::{Arc, Mutex},
     time::Duration,
 };
-use tauri::State;
+use tauri::{Emitter, EventTarget, State, WebviewWindow};
 
 const MIGRATION_1: &str = include_str!("projects-v1.sql");
 const MIGRATION_2: &str = include_str!("projects-v2.sql");
@@ -18,6 +18,8 @@ const MIGRATION_6: &str = include_str!("projects-v6.sql");
 const MIGRATION_7: &str = include_str!("projects-v7.sql");
 const MIGRATION_8: &str = include_str!("projects-v8.sql");
 const MIGRATION_9: &str = include_str!("projects-v9.sql");
+const MIGRATION_10: &str = include_str!("projects-v10.sql");
+const MIGRATION_11: &str = include_str!("projects-v11.sql");
 const DATABASE_ERROR: &str = "无法读写项目数据库，请检查安装目录权限后重试。";
 const PROJECT_ID: &str = "lower(hex(randomblob(16)))";
 const DEFAULT_TASK_GROUP: &str = "默认分组";
@@ -62,7 +64,8 @@ impl Projects {
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .map_err(|_| DATABASE_ERROR)?;
         let migrations = [
-            MIGRATION_1, MIGRATION_2, MIGRATION_3, MIGRATION_4, MIGRATION_5, MIGRATION_6, MIGRATION_7, MIGRATION_8, MIGRATION_9,
+            MIGRATION_1, MIGRATION_2, MIGRATION_3, MIGRATION_4, MIGRATION_5, MIGRATION_6, MIGRATION_7, MIGRATION_8,
+            MIGRATION_9, MIGRATION_10, MIGRATION_11,
         ];
         if version as usize > migrations.len() {
             return Err("项目数据库由较新版本的 OOP 创建，请用新版打开。");
@@ -133,42 +136,59 @@ pub struct Workspace {
     task_lists: Vec<TaskList>,
     #[serde(rename = "taskGroups")]
     task_groups: Vec<TaskListGroup>,
+    #[serde(rename = "deletedTasks")]
+    deleted_tasks: Vec<DeletedTask>,
+    #[serde(rename = "taskOptions")]
+    task_options: Vec<TaskOption>,
 }
 
-#[derive(Deserialize)]
+#[derive(Serialize)]
+struct DeletedTask {
+    id: String,
+    title: String,
+}
+
+#[derive(Clone, Copy, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub enum Status {
-    Todo,
-    InProgress,
-    Done,
+pub enum TaskField {
+    Status,
+    Priority,
 }
 
-impl Status {
-    fn as_str(&self) -> &'static str {
+impl TaskField {
+    fn as_str(self) -> &'static str {
         match self {
-            Self::Todo => "todo",
-            Self::InProgress => "inProgress",
-            Self::Done => "done",
+            Self::Status => "status",
+            Self::Priority => "priority",
+        }
+    }
+
+    fn fallback(self) -> &'static str {
+        match self {
+            Self::Status => "inProgress",
+            Self::Priority => "normal",
+        }
+    }
+
+    fn resolve<'a>(self, db: &Connection, id: &'a str) -> Result<(&'a str, Option<&'a str>), &'static str> {
+        let builtin = db.query_row("SELECT builtin FROM task_options WHERE field = ?1 AND id = ?2",
+            params![self.as_str(), id], |row| row.get::<_, bool>(0));
+        match builtin {
+            Ok(true) => Ok((id, None)),
+            Ok(false) => Ok((self.fallback(), Some(id))),
+            Err(rusqlite::Error::QueryReturnedNoRows) => Err("此待办选项已移除，请重新选择。"),
+            Err(_) => Err(DATABASE_ERROR),
         }
     }
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum Priority {
-    Low,
-    Normal,
-    High,
-}
-
-impl Priority {
-    fn as_str(&self) -> &'static str {
-        match self {
-            Self::Low => "low",
-            Self::Normal => "normal",
-            Self::High => "high",
-        }
-    }
+#[derive(Serialize)]
+struct TaskOption {
+    id: String,
+    field: String,
+    name: String,
+    color: String,
+    builtin: bool,
 }
 
 #[derive(Deserialize)]
@@ -176,9 +196,22 @@ pub struct TaskInput {
     title: String,
     description: String,
     due: Option<String>,
-    status: Status,
-    priority: Priority,
+    status: String,
+    priority: String,
     checklist: Option<Vec<TaskStep>>,
+}
+
+impl TaskInput {
+    pub(super) fn captured(title: String, due: Option<String>) -> Self {
+        Self {
+            title,
+            description: String::new(),
+            due,
+            status: "todo".to_owned(),
+            priority: "normal".to_owned(),
+            checklist: None,
+        }
+    }
 }
 
 #[derive(Deserialize, Serialize)]
@@ -247,8 +280,17 @@ pub enum Change {
     },
     SetTaskStatus {
         id: String,
-        status: Status,
+        status: String,
     },
+    RenameTask {
+        id: String,
+        title: String,
+    },
+    SetTaskDeleted { id: String, deleted: bool },
+    SetTaskDue { id: String, due: Option<String> },
+    SetTaskPriority { id: String, priority: String },
+    SaveTaskOption { field: TaskField, id: Option<String>, name: String, color: String },
+    DeleteTaskOption { field: TaskField, id: String },
     CreateTaskList { name: String },
     RenameTaskList { id: String, name: String },
     CreateTaskGroup { list_id: String, name: String },
@@ -269,9 +311,12 @@ fn read_workspace(db: &Connection) -> rusqlite::Result<Workspace> {
             })
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
-    let mut tasks = db.prepare("SELECT id, project_id, title, description, status, priority, due,
+    let mut tasks = db.prepare("SELECT id, project_id, title, description, COALESCE(status_option_id, status),
+        COALESCE(priority_option_id, priority), due,
         document_id, excerpt, checklist, created_at, updated_at, task_list_id, task_group_id FROM project_tasks
-        ORDER BY due IS NULL, due, CASE priority WHEN 'high' THEN 0 WHEN 'normal' THEN 1 ELSE 2 END, created_at DESC, id")?;
+        WHERE deleted_at IS NULL
+        ORDER BY due IS NULL, due, CASE WHEN priority = 'high' THEN 0 WHEN priority_option_id IS NOT NULL THEN 1
+            WHEN priority = 'normal' THEN 2 ELSE 3 END, created_at DESC, id")?;
     let tasks = tasks
         .query_map([], |row| {
             let json: String = row.get(9)?;
@@ -306,7 +351,16 @@ fn read_workspace(db: &Connection) -> rusqlite::Result<Workspace> {
     let task_groups = groups.query_map([], |row| Ok(TaskListGroup {
         id: row.get(0)?, list_id: row.get(1)?, name: row.get(2)?,
     }))?.collect::<rusqlite::Result<Vec<_>>>()?;
-    Ok(Workspace { projects, tasks, task_lists, task_groups })
+    let mut deleted = db.prepare("SELECT id, title FROM project_tasks
+        WHERE deleted_at IS NOT NULL ORDER BY deleted_at DESC, id")?;
+    let deleted_tasks = deleted.query_map([], |row| Ok(DeletedTask {
+        id: row.get(0)?, title: row.get(1)?,
+    }))?.collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut options = db.prepare("SELECT id, field, name, color, builtin FROM task_options ORDER BY rowid")?;
+    let task_options = options.query_map([], |row| Ok(TaskOption {
+        id: row.get(0)?, field: row.get(1)?, name: row.get(2)?, color: row.get(3)?, builtin: row.get(4)?,
+    }))?.collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(Workspace { projects, tasks, task_lists, task_groups, deleted_tasks, task_options })
 }
 
 fn required<'a>(
@@ -333,18 +387,7 @@ impl TaskInput {
     fn validate(&self) -> Result<(&str, &str, Option<String>), &'static str> {
         let title = required(&self.title, 160, "任务标题需为 1 至 160 个字符。")?;
         let description = details(&self.description)?;
-        let due = self.due.as_ref().map(|value| {
-            if value.len() == 10 { format!("{value}T18:00") } else { value.clone() }
-        });
-        if let Some(date) = due.as_deref() {
-            let format = "%Y-%m-%dT%H:%M";
-            let parsed = NaiveDateTime::parse_from_str(date, format).ok();
-            if date.len() != 16 || !parsed.is_some_and(|time| time.format(format).to_string() == date)
-            {
-                return Err("请输入有效的截止日期和时间。");
-            }
-        }
-        Ok((title, description, due))
+        Ok((title, description, validated_due(self.due.as_deref())?))
     }
 
     fn encode_checklist(&self) -> Result<Option<String>, &'static str> {
@@ -359,6 +402,17 @@ impl TaskInput {
         }
         serde_json::to_string(&normalized).map(Some).map_err(|_| DATABASE_ERROR)
     }
+}
+
+fn validated_due(due: Option<&str>) -> Result<Option<String>, &'static str> {
+    let Some(value) = due else { return Ok(None) };
+    let date = if value.len() == 10 { format!("{value}T18:00") } else { value.to_owned() };
+    let format = "%Y-%m-%dT%H:%M";
+    let parsed = NaiveDateTime::parse_from_str(&date, format).ok();
+    if date.len() != 16 || !parsed.is_some_and(|time| time.format(format).to_string() == date) {
+        return Err("请输入有效的截止日期和时间。");
+    }
+    Ok(Some(date))
 }
 
 fn apply_change(db: &Connection, change: Change) -> Result<(), &'static str> {
@@ -377,22 +431,26 @@ fn apply_change(db: &Connection, change: Change) -> Result<(), &'static str> {
         ),
         Change::CreateTask { project_id, task, document_id, excerpt, placement } => {
             let (title, description, due) = task.validate()?;
+            let (status, status_option) = TaskField::Status.resolve(db, &task.status)?;
+            let (priority, priority_option) = TaskField::Priority.resolve(db, &task.priority)?;
             let excerpt = if document_id.is_some() { details(excerpt.as_deref().unwrap_or(""))? } else { "" };
             let checklist = task.encode_checklist()?;
             if let Some(value) = &placement { value.validate(db)?; }
             let list = placement.as_ref().and_then(|value| value.list_id.as_deref());
             let group = placement.as_ref().and_then(|value| value.group_id.as_deref());
             db.execute(&format!("INSERT INTO project_tasks (id, project_id, title, description, due, status, priority,
-                document_id, excerpt, checklist, task_list_id, task_group_id)
+                document_id, excerpt, checklist, task_list_id, task_group_id, status_option_id, priority_option_id)
                 SELECT {PROJECT_ID}, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, COALESCE(?9, '[]'),
-                    COALESCE(?10, (SELECT id FROM task_lists WHERE is_default = 1)), ?11
+                    COALESCE(?10, (SELECT id FROM task_lists WHERE is_default = 1)), ?11, ?12, ?13
                 WHERE (?1 IS NULL OR EXISTS (SELECT 1 FROM projects WHERE id = ?1 AND archived = 0))
                     AND (?7 IS NULL OR EXISTS
                     (SELECT 1 FROM project_documents WHERE id = ?7 AND project_id = ?1))"),
-                params![project_id, title, description, due, task.status.as_str(), task.priority.as_str(), document_id, excerpt, checklist, list, group])
+                params![project_id, title, description, due, status, priority, document_id, excerpt, checklist, list, group, status_option, priority_option])
         }
         Change::EditTask { id, task, assignment, placement } => {
             let (title, description, due) = task.validate()?;
+            let (status, status_option) = TaskField::Status.resolve(db, &task.status)?;
+            let (priority, priority_option) = TaskField::Priority.resolve(db, &task.priority)?;
             let destination = assignment.as_ref().and_then(|value| value.project_id.as_deref());
             let checklist = task.encode_checklist()?;
             if let Some(value) = &placement { value.validate(db)?; }
@@ -400,19 +458,63 @@ fn apply_change(db: &Connection, change: Change) -> Result<(), &'static str> {
             let group = placement.as_ref().and_then(|value| value.group_id.as_deref());
             db.execute("UPDATE project_tasks SET title = ?1, description = ?2, due = ?3, status = ?4,
                 priority = ?5, updated_at = CURRENT_TIMESTAMP, checklist = COALESCE(?9, checklist),
+                status_option_id = ?13, priority_option_id = ?14,
                 project_id = CASE WHEN ?7 THEN ?8 ELSE project_id END,
                 task_list_id = CASE WHEN ?10 THEN COALESCE(?11, (SELECT id FROM task_lists WHERE is_default = 1)) ELSE task_list_id END,
                 task_group_id = CASE WHEN ?10 THEN ?12 ELSE task_group_id END
-                WHERE id = ?6 AND (project_id IS NULL OR project_id IN (SELECT id FROM projects WHERE archived = 0))
+                WHERE id = ?6 AND deleted_at IS NULL AND (project_id IS NULL OR project_id IN (SELECT id FROM projects WHERE archived = 0))
                 AND (NOT ?7 OR (document_id IS NULL AND (?8 IS NULL OR ?8 IN (SELECT id FROM projects WHERE archived = 0))))",
-                params![title, description, due, task.status.as_str(), task.priority.as_str(), id, assignment.is_some(), destination, checklist,
-                    placement.is_some(), list, group])
+                params![title, description, due, status, priority, id, assignment.is_some(), destination, checklist,
+                    placement.is_some(), list, group, status_option, priority_option])
         }
-        Change::SetTaskStatus { id, status } => db.execute(
-            "UPDATE project_tasks SET status = ?1, updated_at = CURRENT_TIMESTAMP WHERE id = ?2
-            AND (project_id IS NULL OR project_id IN (SELECT id FROM projects WHERE archived = 0))",
-            params![status.as_str(), id],
+        Change::SetTaskStatus { id, status } => {
+            let (status, option) = TaskField::Status.resolve(db, &status)?;
+            db.execute("UPDATE project_tasks SET status = ?1, status_option_id = ?3, updated_at = CURRENT_TIMESTAMP WHERE id = ?2
+                AND deleted_at IS NULL AND (project_id IS NULL OR project_id IN (SELECT id FROM projects WHERE archived = 0))",
+                params![status, id, option])
+        }
+        Change::RenameTask { id, title } => db.execute(
+            "UPDATE project_tasks SET title = ?1, updated_at = CURRENT_TIMESTAMP WHERE id = ?2
+            AND deleted_at IS NULL AND (project_id IS NULL OR project_id IN (SELECT id FROM projects WHERE archived = 0))",
+            params![required(&title, 160, "待办标题需为 1 至 160 个字符。")?, id],
         ),
+        Change::SetTaskDeleted { id, deleted } => db.execute(
+            "UPDATE project_tasks SET deleted_at = CASE WHEN ?2 THEN COALESCE(deleted_at, CURRENT_TIMESTAMP) ELSE NULL END
+            WHERE id = ?1",
+            params![id, deleted],
+        ),
+        Change::SetTaskDue { id, due } => db.execute(
+            "UPDATE project_tasks SET due = ?2, updated_at = CURRENT_TIMESTAMP WHERE id = ?1
+            AND deleted_at IS NULL AND (project_id IS NULL OR project_id IN (SELECT id FROM projects WHERE archived = 0))",
+            params![id, validated_due(due.as_deref())?],
+        ),
+        Change::SetTaskPriority { id, priority } => {
+            let (priority, option) = TaskField::Priority.resolve(db, &priority)?;
+            db.execute("UPDATE project_tasks SET priority = ?2, priority_option_id = ?3, updated_at = CURRENT_TIMESTAMP WHERE id = ?1
+                AND deleted_at IS NULL AND (project_id IS NULL OR project_id IN (SELECT id FROM projects WHERE archived = 0))",
+                params![id, priority, option])
+        }
+        Change::SaveTaskOption { field, id, name, color } => {
+            let name = required(&name, 24, "选项名称需为 1 至 24 个字符。")?;
+            let color = color.strip_prefix('#').filter(|value| {
+                value.len() == 6 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+            }).ok_or("请选择有效的颜色。")?;
+            let color = format!("#{color}").to_ascii_lowercase();
+            let changed = if let Some(id) = id {
+                db.execute("UPDATE task_options SET name = ?3, color = ?4 WHERE field = ?1 AND id = ?2
+                    AND NOT EXISTS (SELECT 1 FROM task_options WHERE field = ?1 AND name = ?3 AND id <> ?2)",
+                    params![field.as_str(), id, name, color])
+            } else {
+                db.execute(&format!("INSERT INTO task_options (id, field, name, color) VALUES ({PROJECT_ID}, ?1, ?2, ?3)
+                    ON CONFLICT(field, name) DO NOTHING"), params![field.as_str(), name, color])
+            }.map_err(|_| DATABASE_ERROR)?;
+            return (changed == 1).then_some(()).ok_or("选项已移除，或已有同名选项。");
+        }
+        Change::DeleteTaskOption { field, id } => {
+            let changed = db.execute("DELETE FROM task_options WHERE field = ?1 AND id = ?2 AND builtin = 0",
+                params![field.as_str(), id]).map_err(|_| DATABASE_ERROR)?;
+            return (changed == 1).then_some(()).ok_or("找不到可删除的自定义选项。");
+        }
         Change::CreateTaskList { name } => {
             let name = required(&name, 60, "清单名称需为 1 至 60 个字符。")?;
             let changed = db.execute(&format!("INSERT INTO task_lists (id, name) VALUES ({PROJECT_ID}, ?1)
@@ -466,9 +568,10 @@ pub async fn read_projects(store: State<'_, Projects>) -> Result<Workspace, &'st
 #[tauri::command]
 pub async fn change_projects(
     store: State<'_, Projects>,
+    window: WebviewWindow,
     change: Change,
 ) -> Result<Workspace, &'static str> {
-    store
+    let workspace = store
         .run(move |db| {
             let transaction = db.unchecked_transaction().map_err(|_| DATABASE_ERROR)?;
             apply_change(&transaction, change)?;
@@ -476,12 +579,94 @@ pub async fn change_projects(
             transaction.commit().map_err(|_| DATABASE_ERROR)?;
             Ok(snapshot)
         })
-        .await
+        .await?;
+    let target = if window.label() == "main" { "todo-widget" } else { "main" };
+    let _ = window.emit_to(EventTarget::window(target), "oop:tasks-changed", ());
+    Ok(workspace)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn custom_options_survive_renaming_and_fall_back_when_removed() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Projects::new(&LocalData(directory.path().to_path_buf()));
+        let db = store.open().unwrap();
+        let save_option = |field, id, name: &str, color: &str| apply_change(&db, Change::SaveTaskOption {
+            field, id, name: name.into(), color: color.into(),
+        });
+        save_option(TaskField::Status, None, "待审阅", "#6758a5").unwrap();
+        save_option(TaskField::Priority, None, "紧急", "#a64b58").unwrap();
+        let workspace = read_workspace(&db).unwrap();
+        let find_option = |name| workspace.task_options.iter().find(|option| option.name == name).unwrap().id.clone();
+        let status = find_option("待审阅");
+        let priority = find_option("紧急");
+        let mut task = TaskInput::captured("论文".into(), None);
+        task.status = status.clone();
+        task.priority = priority.clone();
+        apply_change(&db, Change::CreateTask { project_id: None, task, document_id: None, excerpt: None, placement: None }).unwrap();
+
+        save_option(TaskField::Status, Some(status.clone()), "待复核", "#008566").unwrap();
+        assert!(save_option(TaskField::Status, None, "待复核", "#008566").is_err());
+        let workspace = read_workspace(&db).unwrap();
+        let option = workspace.task_options.iter().find(|option| option.id == status).unwrap();
+        assert_eq!((&*option.name, &*option.color), ("待复核", "#008566"));
+        assert_eq!(workspace.tasks[0].status, status);
+        assert_eq!(workspace.tasks[0].priority, priority);
+        let id = workspace.tasks[0].id.clone();
+        assert!(apply_change(&db, Change::SetTaskStatus { id: id.clone(), status: priority.clone() }).is_err());
+        assert!(apply_change(&db, Change::DeleteTaskOption { field: TaskField::Status, id: "done".into() }).is_err());
+
+        apply_change(&db, Change::SetTaskDeleted { id: id.clone(), deleted: true }).unwrap();
+        apply_change(&db, Change::DeleteTaskOption { field: TaskField::Status, id: status }).unwrap();
+        apply_change(&db, Change::DeleteTaskOption { field: TaskField::Priority, id: priority }).unwrap();
+        apply_change(&db, Change::SetTaskDeleted { id, deleted: false }).unwrap();
+        let workspace = read_workspace(&db).unwrap();
+        assert_eq!((&*workspace.tasks[0].status, &*workspace.tasks[0].priority), ("inProgress", "normal"));
+        assert_eq!(workspace.tasks[0].title, "论文");
+    }
+
+    #[test]
+    fn deleted_tasks_are_hidden_and_restored_with_metadata() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Projects::new(&LocalData(directory.path().to_path_buf()));
+        let old = Connection::open(&store.file).unwrap();
+        for migration in [
+            MIGRATION_1, MIGRATION_2, MIGRATION_3, MIGRATION_4, MIGRATION_5, MIGRATION_6,
+            MIGRATION_7, MIGRATION_8, MIGRATION_9,
+        ] {
+            old.execute_batch(migration).unwrap();
+        }
+        old.pragma_update(None, "user_version", 9).unwrap();
+        old.execute(
+            r#"INSERT INTO project_tasks (id, title, status, description, checklist) VALUES
+            ('task-1', 'Draft', 'done', 'Keep the notes', '[{"text":"Check sources","done":true}]')"#,
+            [],
+        ).unwrap();
+        drop(old);
+        let db = store.open().unwrap();
+        assert_eq!(read_workspace(&db).unwrap().tasks[0].title, "Draft");
+        let id = "task-1".to_owned();
+        let due = Some("2026-12-10T18:30".to_owned());
+        apply_change(&db, Change::SetTaskDue { id: id.clone(), due: due.clone() }).unwrap();
+        apply_change(&db, Change::SetTaskPriority { id: id.clone(), priority: "high".into() }).unwrap();
+        apply_change(&db, Change::SetTaskDeleted { id: id.clone(), deleted: true }).unwrap();
+        let workspace = read_workspace(&db).unwrap();
+        assert!(workspace.tasks.is_empty());
+        assert_eq!(workspace.deleted_tasks[0].title, "Draft");
+        assert!(apply_change(&db, Change::SetTaskDue { id: id.clone(), due: None }).is_err());
+        apply_change(&db, Change::SetTaskDeleted { id, deleted: false }).unwrap();
+        let workspace = read_workspace(&db).unwrap();
+        assert!(workspace.deleted_tasks.is_empty());
+        let task = &workspace.tasks[0];
+        assert_eq!(task.due, due);
+        assert_eq!(task.priority, "high");
+        assert_eq!(task.status, "done");
+        assert_eq!(task.description, "Keep the notes");
+        assert!(task.checklist[0].done);
+    }
 
     #[test]
     fn renames_default_and_custom_groups_in_a_v8_workspace() {

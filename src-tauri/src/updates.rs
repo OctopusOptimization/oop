@@ -1,6 +1,6 @@
 use crate::local_data::LocalData;
 use serde::Serialize;
-use std::{fs, io, io::Write, path::Path, sync::Mutex, time::Duration};
+use std::{io, path::Path, sync::Mutex, time::Duration};
 use tauri::{ipc::Channel, AppHandle, State};
 use tauri_plugin_updater::{Error, Update, UpdaterExt};
 
@@ -12,11 +12,12 @@ pub struct PendingUpdate(Mutex<Option<Update>>);
 pub struct DesktopInfo {
     version: &'static str,
     data_path: String,
+    can_check_updates: bool,
     can_install_updates: bool,
 }
 
 fn is_installed(data: &LocalData) -> bool {
-    data.0
+    cfg!(windows) && data.0
         .parent()
         .is_some_and(|directory| directory.join("uninstall.exe").is_file())
 }
@@ -26,6 +27,7 @@ pub fn desktop_info(data: State<'_, LocalData>) -> DesktopInfo {
     DesktopInfo {
         version: env!("CARGO_PKG_VERSION"),
         data_path: data.0.display().to_string(),
+        can_check_updates: cfg!(windows),
         can_install_updates: is_installed(&data),
     }
 }
@@ -51,6 +53,9 @@ pub async fn check_app_update(
     app: AppHandle,
     pending: State<'_, PendingUpdate>,
 ) -> Result<UpdateCheck, &'static str> {
+    if !cfg!(windows) {
+        return Err("Linux 便携版请从发布页下载新版本。");
+    }
     let updater = app
         .updater_builder()
         .timeout(Duration::from_secs(15))
@@ -150,7 +155,7 @@ async fn download_and_start(
 
 #[cfg(windows)]
 fn save_and_run_installer(root: &Path, version: &str, bytes: &[u8]) -> io::Result<()> {
-    use std::os::windows::process::CommandExt;
+    use std::{fs, io::Write, os::windows::process::CommandExt};
 
     let directory = root.join("downloads").join("updates");
     fs::create_dir_all(&directory)?;

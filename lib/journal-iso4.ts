@@ -18,7 +18,7 @@ for (const [title, value] of Object.entries(abbreviations)) {
   iso4ByTitle.set(titleKey(title), value);
 }
 
-export function findJournalIso4(title: string, issns: string[]): JournalIso | undefined {
+export function findJournalIso4(title: string, issns: string[] = []): JournalIso | undefined {
   const key = titleKey(title);
   if (key === "acta physica sinica" && issns.includes("1000-3290")) {
     return { value: "Acta Phys. Sin.", source: "期刊官网", url: "https://wulixb.iphy.ac.cn/en/article/doi/10.7498/aps.72.20221759" };

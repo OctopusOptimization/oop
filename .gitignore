@@ -43,6 +43,7 @@ yarn-error.log*
 *.pfx
 *.p12
 *.dpapi
+easyscholar.secret
 
 # Checkout-local tool state
 /.wrangler/

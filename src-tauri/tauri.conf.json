@@ -3,7 +3,7 @@
   "productName": "OOP",
   "mainBinaryName": "OOP",
   "identifier": "com.researchtools.tauriprototype",
-  "version": "0.14.2",
+  "version": "0.14.7",
   "build": { "frontendDist": "../dist-tauri" },
   "app": {
     "windows": [],
@@ -24,8 +24,19 @@
           "core:event:allow-listen", "core:event:allow-unlisten", "core:window:allow-destroy",
           "core:window:allow-close", "core:window:allow-minimize", "core:window:allow-is-maximized",
           "core:window:allow-start-dragging", "core:window:allow-internal-toggle-maximize", "core:window:allow-toggle-maximize",
+          "allow-hide-to-tray", "allow-restore-main-window", "allow-exit-oop", "allow-open-todo-widget",
           "allow-formula-model-download-status", "allow-start-formula-model-download",
           "allow-desktop-info", "allow-open-data-folder", "allow-check-app-update", "allow-install-app-update"
+        ]
+      }, {
+        "identifier": "todo-widget",
+        "windows": ["todo-widget"],
+        "local": false,
+        "remote": { "urls": ["http://127.0.0.1:37651/*"] },
+        "permissions": [
+          "allow-read-projects", "allow-edit-widget-todo", "allow-open-todos-in-main", "allow-resize-todo-widget",
+          "core:event:allow-listen", "core:event:allow-unlisten",
+          "core:window:allow-close", "core:window:allow-start-dragging", "core:window:allow-set-always-on-top"
         ]
       }]
     }

@@ -420,8 +420,8 @@ async function lookupWeb(value: string): Promise<{ item?: Reference; source: str
 
 async function titleMatches(value: string): Promise<LookupResult> {
   const url = new URL("https://api.crossref.org/works");
-  const year = value.match(/\b(?:19|20)\d{2}\b/)?.[0];
-  const citation = Boolean(year && /[.。;；]/.test(value));
+  const years = new Set(value.match(/\b(?:18|19|20)\d{2}\b/g));
+  const citation = years.size > 0 && /[.。;；,，()（）]/.test(value);
   url.search = new URLSearchParams({
     [citation ? "query.bibliographic" : "query.title"]: value, rows: "8",
     select: "DOI,title,author,issued,published,container-title,publisher,volume,issue,page,article-number,type,URL,ISBN",
@@ -436,33 +436,46 @@ async function titleMatches(value: string): Promise<LookupResult> {
     })() : Promise.resolve({} as Feed),
   ]);
   const [crossref, dataCite] = search;
-  if (crossref.status === "rejected" && (citation || dataCite.status === "rejected")) throw crossref.reason;
   const data = asObject(crossref.status === "fulfilled" && crossref.value.message);
-  const supplemental = dataCite.status === "fulfilled" ? asArray(dataCite.value.data).map(dataCiteRecord) : [];
+  const supplemental = dataCite.status === "fulfilled" ? asArray(dataCite.value.data).flatMap(value => {
+    const item = dataCiteRecord(value);
+    return item ? [item] : [];
+  }) : [];
+  if (crossref.status === "rejected" && !supplemental.length) throw crossref.reason;
   const text = normalizedTitle(value);
   const seen = new Set<string>();
-  const candidates = [...asArray(data.items).map(cslRecord), ...supplemental].filter((item): item is Reference => {
-    if (!item || seen.has(item.id)) return false;
-    seen.add(item.id);
-    return true;
-  });
-  const exact = candidates.filter(item => normalizedTitle(item.title) === text);
-  const contained = candidates.filter(item => {
+  const candidates = [...asArray(data.items).map(cslRecord), ...supplemental].flatMap(item => {
+    if (!item) return [];
+    const key = item.DOI?.toLowerCase() ?? item.id;
+    if (seen.has(key)) return [];
+    seen.add(key);
     const title = normalizedTitle(item.title);
-    return title.length >= 12 && text.includes(title) && year !== undefined && String(yearOf(item)) === year &&
-      (item.author ?? []).slice(0, 2).some(person => {
-        const family = person.family && normalizedTitle(person.family);
-        return family && family.length > 1 && text.includes(family);
-      });
+    if (!title) return [];
+    const position = text.indexOf(title);
+    const metadata = position < 0 ? text : text.slice(0, position) + " " + text.slice(position + title.length);
+    const year = String(yearOf(item) ?? "");
+    const matchingYear = years.has(year) && metadata.includes(year);
+    const matchingAuthor = (item.author ?? []).slice(0, 2).some(person => {
+      const family = normalizedTitle(person.family ?? person.literal ?? "");
+      return family.length > 1 && metadata.includes(family);
+    });
+    const venue = normalizedTitle(item["container-title"] ?? "");
+    const matchingVenue = venue.length >= 4 && metadata.includes(venue);
+    const evidence = Number(matchingYear) + Number(matchingAuthor) + Number(matchingVenue);
+    const exact = title === text;
+    const strong = title.length >= 8 && position >= 0 && matchingYear &&
+      (matchingAuthor || (!item.author?.length && matchingVenue));
+    const partial = Math.min(title.length, text.length) >= 5 && (position >= 0 || title.includes(text));
+    return [{ item, exact, strong, partial, evidence }];
   });
-  const partial = candidates.filter(item => {
-    const title = normalizedTitle(item.title);
-    return Math.min(title.length, text.length) >= 5 && (title.includes(text) || text.includes(title));
-  });
-  const matches = [...new Set([...exact, ...contained, ...partial, ...candidates])].slice(0, 5);
-  const source = supplemental.some(Boolean) ? "Crossref / DataCite" : "Crossref";
-  if (exact.length === 1 && partial.length === 1) return { kind: "title", source, item: exact[0], candidates: matches };
-  if (!exact.length && contained.length === 1) return { kind: "title", source, item: contained[0], candidates: matches };
+  const tier = (candidate: typeof candidates[number]) => candidate.exact ? 3 : candidate.strong ? 2 : candidate.partial ? 1 : 0;
+  candidates.sort((a, b) => tier(b) - tier(a) || b.evidence - a.evidence);
+  const matches = candidates.slice(0, 5).map(candidate => candidate.item);
+  const [best, second] = candidates;
+  const source = supplemental.length ? "Crossref / DataCite" : "Crossref";
+  const uniqueExact = best?.exact && !second?.exact && text.length >= 5 && (text.length >= 12 || !second?.partial);
+  const uniqueStrong = best?.strong && (!second?.strong || best.evidence > second.evidence);
+  if (uniqueExact || uniqueStrong) return { kind: "title", source, item: best.item, candidates: matches };
   return {
     kind: "title", source, candidates: matches,
     message: matches.length ? "请选择与原文对应的记录，或手动补录。" : "没有查到记录，可以手动补录。",
@@ -487,6 +500,6 @@ export async function lookupReference(raw: string): Promise<LookupResult> {
     const item = await provider.lookup(value);
     return { kind, item, source: provider.source, message: item ? undefined : "没有查到记录，请检查输入或手动补录。" };
   } catch {
-    return { kind, message: "数据源暂时无法返回结果。可以重试或手动补录。" };
+    return { kind, retryable: true, message: "数据源暂时无法返回结果。可以重试或手动补录。" };
   }
 }

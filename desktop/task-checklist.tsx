@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Check, ListChecks, Plus, X } from "lucide-react";
+import { toast } from "sonner";
 import type { TaskStep } from "./project-data";
 
 export const checklistLimit = 50;
@@ -36,7 +37,10 @@ export function QuickTaskStep({ disabled, onSave, onClose }: {
     } catch (reason) {
       submitted.current = false;
       setSaving(false);
-      setError(typeof reason === "string" ? reason : "保存检查项失败，请重试。");
+      toast.error("检查项保存失败。", {
+        description: typeof reason === "string" ? reason : "请稍后重试。",
+        duration: 5000,
+      });
       input.current?.focus();
     }
   }

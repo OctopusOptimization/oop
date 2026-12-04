@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Channel, invoke, isTauri } from "@tauri-apps/api/core";
-import { ArrowUpCircle, CircleHelp, ExternalLink, FolderOpen, HardDrive, LayoutGrid, ListTodo, Monitor, Moon, Palette, RefreshCw, Search, Settings, Sun, X } from "lucide-react";
+import { ArrowUpCircle, BookOpen, CircleHelp, Copy, ExternalLink, FolderOpen, HardDrive, LayoutGrid, ListTodo, MessageSquare, Monitor, Moon, Palette, RefreshCw, Scale, ScrollText, Search, Settings, Sun, X, type LucideIcon } from "lucide-react";
 import Image from "next/image";
+import { JournalSettingsPanels } from "../components/journal-settings";
 import { desktopTools } from "../components/studio-header";
 import { defaultDueTime } from "./project-data";
+import { TaskOptionSettings } from "./task-option-settings";
 import "./settings.css";
 
 const storageKey = "oop.settings.v1";
@@ -15,30 +17,33 @@ export const colorModes = [
 const dockPositions = [["left", "左侧"], ["bottom", "底部"], ["right", "右侧"]] as const;
 const backgrounds = [["plain", "纯色"], ["dots", "圆点"], ["grid", "网格"]] as const;
 const categories = [
-  { id: "general", label: "通用", icon: Settings, search: "默认启动页 打开 启动" },
+  { id: "general", label: "通用", icon: Settings, search: "默认启动页 打开 启动 关闭 退出 最小化 系统托盘 任务栏 后台运行" },
   { id: "appearance", label: "外观", icon: Palette, search: "颜色模式 系统 浅色 深色 主题 程序坞位置 左侧 底部 右侧 背景 纯色 圆点 网格" },
-  { id: "tasks", label: "任务", icon: ListTodo, search: "新建 默认 截止时间 日期 时分" },
+  { id: "tasks", label: "待办", icon: ListTodo, search: "任务 新建 默认 截止时间 日期 时分 状态 优先级 自定义 选项 颜色" },
+  { id: "journals", label: "期刊检索", icon: BookOpen, search: "easyScholar SecretKey 密钥 影响因子 JCR 中科院 分区表 导入 CSV" },
   { id: "storage", label: "数据存储", icon: HardDrive, search: "数据目录 打开文件夹 安装目录 本地 路径" },
-  { id: "updates", label: "软件更新", icon: RefreshCw, search: "版本 检查 自动 启动 下载 安装" },
-  { id: "about", label: "帮助与关于", icon: CircleHelp, search: "OOP GitHub 项目 源码 使用说明 文档 发布记录" },
+  { id: "about", label: "帮助与关于", icon: CircleHelp, search: "OOP GitHub 项目 源码 使用说明 文档 发布记录 反馈 表单 许可 MIT 软件更新 检查更新 启动时检查更新 自动更新 版本 下载 安装" },
 ] as const;
 export type SettingsCategory = typeof categories[number]["id"];
+export type ColorMode = typeof colorModes[number]["id"];
 const repository = "https://github.com/OctopusOptimization/oop";
 const releases = `${repository}/releases`;
 
 type Preferences = {
   startup: typeof desktopTools[number]["href"];
   autoCheck: boolean;
+  closeToTray: boolean;
   dockPosition: typeof dockPositions[number][0];
   background: typeof backgrounds[number][0];
-  colorMode: typeof colorModes[number]["id"];
+  colorMode: ColorMode;
   taskDueTime: string;
 };
 const defaults: Preferences = {
-  startup: "/tasks", autoCheck: true, dockPosition: "left", background: "grid", colorMode: "system", taskDueTime: defaultDueTime,
+  startup: "/tasks", autoCheck: true, closeToTray: true,
+  dockPosition: "left", background: "grid", colorMode: "system", taskDueTime: defaultDueTime,
 };
 const validTime = (time: unknown): time is string => typeof time === "string" && /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(time);
-type DesktopInfo = { version: string; dataPath: string; canInstallUpdates: boolean };
+type DesktopInfo = { version: string; dataPath: string; canCheckUpdates: boolean; canInstallUpdates: boolean };
 type Available = { status: "available"; version: string; notes?: string | null };
 type UpdateCheck = Available | { status: "current" | "noRelease" };
 type UpdateProgress =
@@ -51,6 +56,7 @@ export function readPreferences(): Preferences {
     return {
       startup: desktopTools.find(tool => tool.href === saved.startup)?.href ?? defaults.startup,
       autoCheck: typeof saved.autoCheck === "boolean" ? saved.autoCheck : defaults.autoCheck,
+      closeToTray: typeof saved.closeToTray === "boolean" ? saved.closeToTray : defaults.closeToTray,
       dockPosition: dockPositions.find(([value]) => value === saved.dockPosition)?.[0] ?? defaults.dockPosition,
       background: backgrounds.find(([value]) => value === saved.background)?.[0] ?? defaults.background,
       colorMode: colorModes.find(({ id }) => id === saved.colorMode)?.id ?? defaults.colorMode,
@@ -59,6 +65,24 @@ export function readPreferences(): Preferences {
   } catch {
     return defaults;
   }
+}
+
+export function writePreferences(changes: Partial<Preferences>) {
+  const next = { ...readPreferences(), ...changes };
+  localStorage.setItem(storageKey, JSON.stringify(next));
+  return next;
+}
+
+export function observePreferences(update: () => void) {
+  function sync(event: StorageEvent) {
+    if (event.key === storageKey || event.key === null) update();
+  }
+  window.addEventListener("storage", sync);
+  window.addEventListener("focus", update);
+  return () => {
+    window.removeEventListener("storage", sync);
+    window.removeEventListener("focus", update);
+  };
 }
 
 export function useDesktopSettings() {
@@ -96,23 +120,24 @@ export function useDesktopSettings() {
     void invoke<DesktopInfo>("desktop_info")
       .then(value => {
         setInfo(value);
-        if (readPreferences().autoCheck) void check();
+        if (value.canCheckUpdates && readPreferences().autoCheck) void check();
       })
       .catch(() => setDataNotice("无法读取安装信息。"));
   }, [native, check]);
 
-  function save(next: Preferences) {
+  useEffect(() => observePreferences(() => setPreferences(readPreferences())), []);
+
+  function save(changes: Partial<Preferences>) {
     try {
-      localStorage.setItem(storageKey, JSON.stringify(next));
-      setPreferences(next);
+      setPreferences(writePreferences(changes));
       setPreferencesError("");
     } catch {
       setPreferencesError("无法保存设置，请检查安装目录权限。");
     }
   }
 
-  function setColorMode(colorMode: Preferences["colorMode"]) {
-    if (colorMode !== preferences.colorMode) save({ ...preferences, colorMode });
+  function setColorMode(colorMode: ColorMode) {
+    if (colorMode !== preferences.colorMode) save({ colorMode });
   }
 
   async function showData() {
@@ -165,7 +190,7 @@ function AppearanceSettings({ preferences, save, setColorMode }: SettingsState) 
       <div className="oop-settings-choices">
         {dockPositions.map(([value, label]) => <label className="oop-settings-choice" key={value}>
           <input type="radio" name="dock-position" checked={preferences.dockPosition === value}
-            onChange={() => save({ ...preferences, dockPosition: value })} />
+            onChange={() => save({ dockPosition: value })} />
           <span className="oop-choice-preview" data-dock-sample={value} aria-hidden="true"><i /></span>
           <span>{label}</span>
         </label>)}
@@ -176,7 +201,7 @@ function AppearanceSettings({ preferences, save, setColorMode }: SettingsState) 
       <div className="oop-settings-choices">
         {backgrounds.map(([value, label]) => <label className="oop-settings-choice" key={value}>
           <input type="radio" name="workspace-background" checked={preferences.background === value}
-            onChange={() => save({ ...preferences, background: value })} />
+            onChange={() => save({ background: value })} />
           <span className="oop-choice-preview" data-background-sample={value} aria-hidden="true" />
           <span>{label}</span>
         </label>)}
@@ -185,22 +210,8 @@ function AppearanceSettings({ preferences, save, setColorMode }: SettingsState) 
   </div>;
 }
 
-function UpdateSettings(settings: SettingsState) {
-  const { preferences, save, info, available, notice, checking, progress, check, install, native } = settings;
-  return <div className="oop-settings-panel">
-    <div className="oop-settings-row">
-      <div className="oop-settings-label"><RefreshCw size={18} aria-hidden="true" />
-        <div>软件版本<p className="oop-settings-note">{info?.version ?? (native ? "正在读取版本…" : "可在桌面版检查更新。")}</p></div>
-      </div>
-      <button className="button secondary" type="button" disabled={!native || checking || !!progress} onClick={() => void check()}>
-        <RefreshCw size={16} aria-hidden="true" /> {checking ? "检查中…" : "检查更新"}
-      </button>
-    </div>
-    <label className="oop-settings-row oop-settings-toggle">
-      <span className="oop-settings-label">启动时检查更新</span>
-      <input type="checkbox" role="switch" checked={preferences.autoCheck} disabled={!native}
-        onChange={event => save({ ...preferences, autoCheck: event.target.checked })} />
-    </label>
+function UpdateStatus({ info, available, notice, progress, install }: SettingsState) {
+  return <>
     {available && <div className="oop-update-available">
       <div className="oop-settings-row">
         <strong>可更新到 {available.version}</strong>
@@ -212,7 +223,10 @@ function UpdateSettings(settings: SettingsState) {
               <ExternalLink size={16} aria-hidden="true" /> 前往发布页
             </a>}
       </div>
-      {available.notes && <p className="oop-update-notes">{available.notes}</p>}
+      {available.notes && <details className="oop-update-notes">
+        <summary>更新内容</summary>
+        <p>{available.notes}</p>
+      </details>}
     </div>}
     {progress && <div className="oop-settings-feedback oop-update-progress" role="status">
       {progress.phase === "downloading" ? <>
@@ -225,6 +239,80 @@ function UpdateSettings(settings: SettingsState) {
     {info && !info.canInstallUpdates && !available && <p className="oop-settings-feedback">
       便携版可从 <a href={releases} target="_blank" rel="noreferrer">发布页</a> 下载新版本。
     </p>}
+  </>;
+}
+
+function AboutLink({ icon: Icon, href, label, description }: {
+  icon: LucideIcon; href: string; label: string; description?: string;
+}) {
+  return <a className="oop-about-link" href={href} target="_blank" rel="noreferrer">
+    <span className="oop-about-link-icon"><Icon size={17} aria-hidden="true" /></span>
+    <span className="oop-about-link-copy">
+      <strong>{label}</strong>
+      {description && <span className="oop-settings-note">{description}</span>}
+    </span>
+    <ExternalLink className="oop-about-external" size={15} aria-hidden="true" />
+  </a>;
+}
+
+function AboutSettings({ settings }: { settings: SettingsState }) {
+  const { info, check, checking, progress, native, preferences, save } = settings;
+  const [copyNotice, setCopyNotice] = useState("");
+
+  async function copyVersion(version: string) {
+    try {
+      await navigator.clipboard.writeText(`OOP v${version}`);
+      setCopyNotice("已复制版本信息。");
+    } catch {
+      setCopyNotice("无法复制版本信息。");
+    }
+  }
+
+  return <div className="oop-about">
+    <section className="oop-settings-panel oop-about-app" aria-labelledby="oop-about-name">
+      <div className="oop-about-app-header">
+        <span className="oop-about-brand">
+          <Image src="/studio-icon.png" width={44} height={44} alt="" unoptimized />
+        </span>
+        <div>
+          <div className="oop-about-version">
+            <h3 id="oop-about-name">OOP</h3>
+            {info && <span>v{info.version}</span>}
+            {info && <button className="quiet icon-only oop-about-copy" type="button" aria-label="复制版本信息"
+              title="复制版本信息" onClick={() => void copyVersion(info.version)}>
+              <Copy size={15} aria-hidden="true" />
+            </button>}
+          </div>
+          <p className="oop-settings-note">管理科研任务、查询引文与期刊，编辑 LaTeX 公式和表格。</p>
+          {copyNotice && <p className="oop-settings-note" role="status">{copyNotice}</p>}
+        </div>
+        {info?.canCheckUpdates !== false && <button className="button secondary oop-about-check" type="button" disabled={!native || checking || !!progress}
+          title={native ? undefined : "可在桌面版检查更新"} onClick={() => void check()}>
+          <RefreshCw size={16} aria-hidden="true" /> {checking ? "检查中…" : "检查更新"}
+        </button>}
+      </div>
+      <UpdateStatus {...settings} />
+      {info?.canCheckUpdates !== false && <label className="oop-settings-row oop-settings-toggle oop-about-auto-check">
+        <span>启动时检查更新</span>
+        <input type="checkbox" role="switch" checked={preferences.autoCheck} disabled={!native}
+          onChange={event => save({ autoCheck: event.target.checked })} />
+      </label>}
+    </section>
+    <section className="oop-about-section oop-about-feedback" aria-labelledby="oop-about-feedback-title">
+      <h3 id="oop-about-feedback-title">支持与反馈</h3>
+      <div className="oop-settings-panel">
+        <AboutLink icon={MessageSquare} href="https://f.wps.cn/g/1adNKoRT/" label="反馈表单"
+          description="提交使用问题或功能建议。打开 WPS 表单。" />
+      </div>
+    </section>
+    <section className="oop-about-section" aria-labelledby="oop-about-resources-title">
+      <h3 id="oop-about-resources-title">项目资源</h3>
+      <div className="oop-settings-panel">
+        <AboutLink icon={BookOpen} href={repository} label="GitHub 项目与使用说明" />
+        <AboutLink icon={ScrollText} href={releases} label="发布记录" />
+        <AboutLink icon={Scale} href={`${repository}/blob/main/LICENSE`} label="MIT 许可证" />
+      </div>
+    </section>
   </div>;
 }
 
@@ -235,23 +323,36 @@ function SettingsContent({ category, settings }: { category: SettingsCategory; s
       <label className="oop-settings-row">
         <span className="oop-settings-label"><LayoutGrid size={18} aria-hidden="true" /> 默认启动页</span>
         <select value={preferences.startup} onChange={event =>
-          save({ ...preferences, startup: desktopTools.find(tool => tool.href === event.target.value)?.href ?? defaults.startup })}>
+          save({ startup: desktopTools.find(tool => tool.href === event.target.value)?.href ?? defaults.startup })}>
           {desktopTools.map(tool => <option key={tool.id} value={tool.href}>{tool.label}</option>)}
         </select>
       </label>
+      <label className="oop-settings-row oop-settings-toggle">
+        <span>关闭到系统托盘</span>
+        <input type="checkbox" role="switch" checked={preferences.closeToTray} disabled={!settings.native}
+          aria-describedby="oop-close-to-tray-help"
+          onChange={event => save({ closeToTray: event.target.checked })} />
+      </label>
+      <p id="oop-close-to-tray-help" className="oop-settings-feedback">
+        {settings.native ? "关闭窗口后在后台运行。右键托盘图标可退出 OOP。" : "此设置适用于 Windows 桌面版。"}
+      </p>
     </div>;
     case "appearance": return <AppearanceSettings {...settings} />;
-    case "tasks": return <div className="oop-settings-panel">
-      <div className="oop-settings-row">
-        <div><label htmlFor="oop-default-task-time">默认截止时间</label>
-          <p id="oop-default-task-time-help" className="oop-settings-note">新建任务选择截止日期后，自动使用这个时间。</p>
+    case "journals": return <JournalSettingsPanels />;
+    case "tasks": return <div className="oop-task-settings">
+      <section className="oop-settings-panel">
+        <div className="oop-settings-row">
+          <div><label htmlFor="oop-default-task-time">默认截止时间</label>
+            <p id="oop-default-task-time-help" className="oop-settings-note">新建任务选择截止日期后，自动使用这个时间。</p>
+          </div>
+          <input id="oop-default-task-time" aria-describedby="oop-default-task-time-help" type="time" step="60"
+            value={preferences.taskDueTime} onInput={event => {
+              const value = event.currentTarget.value;
+              if (validTime(value)) save({ taskDueTime: value });
+            }} />
         </div>
-        <input id="oop-default-task-time" aria-describedby="oop-default-task-time-help" type="time" step="60"
-          value={preferences.taskDueTime} onInput={event => {
-            const value = event.currentTarget.value;
-            if (validTime(value)) save({ ...preferences, taskDueTime: value });
-          }} />
-      </div>
+      </section>
+      {settings.native ? <TaskOptionSettings /> : <p className="oop-settings-note">状态和优先级可在 OOP 桌面版中自定义。</p>}
     </div>;
     case "storage": return <div className="oop-settings-panel">
       <div className="oop-settings-row oop-settings-folder">
@@ -265,22 +366,7 @@ function SettingsContent({ category, settings }: { category: SettingsCategory; s
       </div>
       {dataNotice && <p className="oop-settings-feedback" role="status">{dataNotice}</p>}
     </div>;
-    case "updates": return <UpdateSettings {...settings} />;
-    case "about": return <div className="oop-settings-panel">
-      <div className="oop-app-summary">
-        <Image className="oop-settings-icon" src="/studio-icon.png" width={52} height={52} alt="" unoptimized />
-        <div>
-          <div className="oop-version"><strong>OOP</strong>{info && <span>v{info.version}</span>}</div>
-          <p>科研任务、引文、期刊与 LaTeX 工具。</p>
-        </div>
-      </div>
-      <a className="oop-settings-row oop-settings-resource" href={repository} target="_blank" rel="noreferrer">
-        GitHub 项目与使用说明 <ExternalLink size={16} aria-hidden="true" />
-      </a>
-      <a className="oop-settings-row oop-settings-resource" href={releases} target="_blank" rel="noreferrer">
-        发布记录 <ExternalLink size={16} aria-hidden="true" />
-      </a>
-    </div>;
+    case "about": return <AboutSettings settings={settings} />;
   }
 }
 

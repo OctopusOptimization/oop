@@ -1,28 +1,28 @@
 # OOP
 
-OOP 是一套面向论文写作、期刊查询和投稿准备的科研工具，集成了引文生成、期刊检索、LaTeX 公式编辑和 LaTeX 表格生成。
+OOP 是一套面向论文写作、期刊查询和投稿准备的科研工具，集成了文献检索、期刊检索、LaTeX 公式编辑和 LaTeX 表格生成。
 
-[下载 Windows x64 版](https://github.com/OctopusOptimization/oop/releases/latest)
+[查看发布版本](https://github.com/OctopusOptimization/oop/releases/latest)
 
 ## 安装与更新
 
-- **安装版** — 下载 `OOP-<版本>-win-x64-setup.exe` 并运行。首次使用推荐选安装版。
-- **便携版** — 下载 `OOP-<版本>-win-x64.zip`，解压后运行 `OOP.exe`。
-- **软件更新** — 安装版可在 **设置 → 软件更新** 检查并安装新版。从 0.7.1 升级时，请先手动安装一次 0.8.0 或更新版本。
+- **Windows x64 安装版** — 下载 `OOP-<版本>-win-x64-setup.exe` 并运行。安装后可在 **设置 → 帮助与关于** 检查更新。
+- **Windows x64 便携版** — 解压 `OOP-<版本>-win-x64.zip`，运行 `OOP.exe`。
+- **Linux x64 便携版** — 将 `OOP-<版本>-linux-x64.tar.gz` 解压到可写目录，运行 `./OOP`。[Linux 运行与构建说明](LINUX.md)
 
-桌面版需要 Microsoft Edge WebView2 Runtime。收藏、草稿、模型和导出文件保存在可执行文件同级的 `data` 目录，可在 **设置 → 打开文件夹** 中查看。
+Windows 版使用 Microsoft Edge WebView2，Linux 版使用 WebKitGTK 4.1。收藏、草稿、模型和导出文件保存在可执行文件同级的 `data` 目录，可在 **设置 → 数据存储** 中查看。
 
 ## 主要功能
 
 | 工具 | 用途 |
 | --- | --- |
-| 引文生成 | 支持批量输入 DOI、arXiv、ISBN、PMID、网址或文献标题，也可粘贴整份参考文献列表。默认导出 BibTeX，并支持 GB/T 7714、APA、IEEE 等格式。 |
+| 文献检索 | 每篇文献使用一个输入框，可填写 DOI、arXiv、ISBN、PMID、网址、标题或完整参考文献。点击「新增一条」可批量检索。可将结果收藏到本机文献库，并逐篇或批量生成引文。默认使用 BibTeX，并支持 GB/T 7714、APA、IEEE 等格式。 |
 | 期刊检索 | 按刊名或 ISSN 查询期刊信息，查看 ISO 4 缩写和 NLM 简称。分区和影响因子按可用数据源显示，支持新锐分区、JCR、easyScholar 和中科院历史分区导入。 |
 | LaTeX 公式编辑 | 支持源码与可视化编辑、实时预览、符号面板、公式模板和收藏。截图识别结果会自动格式化并填入源码框。 |
 | LaTeX 表格生成 | 支持粘贴或导入 CSV、TSV，编辑单元格、合并、对齐和框线。可生成三线表与局部横线，预览后复制源码或导出 `.tex`。 |
-| 任务 | Windows 版支持任务清单、自定义分组、检查项和状态看板。新任务默认当天截止，默认时分可在设置中调整。 |
+| 待办 | 支持清单、自定义分组、检查项和状态看板。桌面组件可并排查看所有待办与日程，支持快速添加和调整优先级。 |
 
-引文和期刊检索需要联网。使用 easyScholar 时，可在期刊页的 **easyScholar 设置** 输入自己的 SecretKey。
+引文和期刊检索需要联网。在 **设置 → 期刊检索** 可以配置 easyScholar SecretKey，并导入机构提供的中科院分区 CSV。
 
 ### 截图识别
 
@@ -37,14 +37,14 @@ npm ci
 npm run local
 ```
 
-Windows 桌面版基于 Tauri、Rust 和 React。准备 Node.js 24、Rust MSVC 工具链和 MSVC C++ 构建工具后运行以下命令。
+桌面版基于 Tauri、Rust 和 React。Windows 构建需要 Node.js 24 和 Rust MSVC 工具链。[Windows 构建说明](TAURI.md) · [Linux 构建说明](LINUX.md)
 
 ```powershell
 npm ci
 node scripts/package-tauri.mjs
 ```
 
-安装器和便携包生成在 `outputs`。模型、签名和更新发布流程见 [Windows 构建与发布说明](TAURI.md)。
+打包产物生成在 `outputs`。
 
 ## 数据来源与第三方组件
 

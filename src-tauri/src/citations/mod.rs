@@ -40,6 +40,8 @@ pub struct LookupResult {
     candidates: Option<Vec<Reference>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     message: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    retryable: Option<bool>,
 }
 
 impl LookupResult {
@@ -50,6 +52,7 @@ impl LookupResult {
             item: None,
             candidates: None,
             message: None,
+            retryable: None,
         }
     }
 }
@@ -86,6 +89,7 @@ async fn lookup(clients: &Clients, kind: InputKind, value: &str) -> ProviderResu
         source: Some(source),
         message,
         candidates: None,
+        retryable: None,
     })
 }
 
@@ -119,10 +123,12 @@ pub async fn reference_lookup(
         Ok(Ok(result)) => Ok(result),
         Ok(Err(())) => Ok(LookupResult {
             message: Some("数据源暂时无法返回结果。可以重试或手动补录。"),
+            retryable: Some(true),
             ..LookupResult::new(kind)
         }),
         Err(_) => Ok(LookupResult {
             message: Some("连接失败或请求超时，可以重试。"),
+            retryable: Some(true),
             ..LookupResult::new(kind)
         }),
     }

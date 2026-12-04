@@ -1,18 +1,21 @@
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { createRoot } from "react-dom/client";
-import { Menu } from "@base-ui/react/menu";
-import { isTauri } from "@tauri-apps/api/core";
+import { invoke, isTauri } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { canCloseDocuments } from "./document-data";
 import { ArrowUpCircle, Copy, Minus, Settings, Square, X } from "lucide-react";
 import { desktopTools } from "../components/studio-header";
+import { Toaster } from "../components/ui/sonner";
+import { subscribeToJournalSettingsRequests } from "../lib/journal-settings";
 import CitationStudio from "../app/page";
 import JournalsPage from "../app/journals/page";
 import LatexPage from "../app/latex/page";
 import TablesPage from "../app/tables/page";
-import { getToolPath, subscribeToNavigation } from "./navigation";
+import { getToolPath, navigateToTool, subscribeToNavigation } from "./navigation";
+import { useProjectUpdates } from "./project-data";
 import { ResearchProjects } from "./projects";
-import { colorModes, DesktopSettings, readPreferences, useDesktopSettings, type SettingsCategory } from "./settings";
+import { DesktopSettings, readPreferences, useDesktopSettings, type SettingsCategory } from "./settings";
+import { ColorModeMenu } from "./color-mode-menu";
 import Link from "./static-link";
 import Image from "./static-image";
 import "../app/globals.css";
@@ -86,11 +89,10 @@ function DesktopApp({ openSettingsOnLaunch }: { openSettingsOnLaunch: boolean })
   const path = useSyncExternalStore(subscribeToNavigation, getToolPath);
   const workspace = useRef<HTMLDivElement>(null);
   const settings = useDesktopSettings();
+  useProjectUpdates();
   const isCompactDock = useSyncExternalStore(subscribeCompactDock, getCompactDock);
   const [settingsCategory, setSettingsCategory] = useState<SettingsCategory | null>(openSettingsOnLaunch ? "general" : null);
   const { dockPosition, background, colorMode, taskDueTime } = settings.preferences;
-  const currentMode = colorModes.find(mode => mode.id === colorMode) ?? colorModes[0];
-  const ColorModeIcon = currentMode.icon;
   const colorMenuSide = isCompactDock || dockPosition === "bottom" ? "top" : dockPosition === "right" ? "left" : "right";
   useLayoutEffect(() => {
     const systemTheme = window.matchMedia("(prefers-color-scheme: dark)");
@@ -109,15 +111,41 @@ function DesktopApp({ openSettingsOnLaunch }: { openSettingsOnLaunch: boolean })
   useLayoutEffect(() => {
     workspace.current?.scrollTo(0, 0);
   }, [path]);
+  useEffect(() => subscribeToJournalSettingsRequests(() => setSettingsCategory("journals")), []);
   useEffect(() => {
     if (!isTauri()) return;
-    const listener = getCurrentWindow().onCloseRequested(async event => {
-      if (await canCloseDocuments()) return;
+    const appWindow = getCurrentWindow();
+    let closing = false;
+    async function closeWindow(toTray: boolean) {
+      if (closing) return;
+      closing = true;
+      try {
+        if (toTray && await invoke<boolean>("hide_to_tray")) return;
+        if (await canCloseDocuments()) {
+          await invoke("exit_oop");
+        } else {
+          await invoke("restore_main_window");
+          window.alert("文档尚未保存。请检查安装目录权限后重试。");
+        }
+      } catch (error) {
+        console.error(error);
+        await invoke("restore_main_window").catch(console.error);
+        window.alert("无法关闭窗口，请重试。");
+      } finally {
+        closing = false;
+      }
+    }
+    const closeListener = appWindow.onCloseRequested(event => {
       event.preventDefault();
-      window.alert("文档尚未保存。请检查安装目录权限后重试。");
+      void closeWindow(readPreferences().closeToTray);
     });
-    void listener.catch(console.error);
-    return () => { void listener.then(unlisten => unlisten(), () => {}); };
+    const exitListener = appWindow.listen("oop:exit-requested", () => void closeWindow(false));
+    const todosListener = appWindow.listen("oop:show-todos", () => navigateToTool(new URL("/tasks", location.href)));
+    const listeners = [closeListener, exitListener, todosListener];
+    for (const listener of listeners) void listener.catch(console.error);
+    return () => {
+      for (const listener of listeners) void listener.then(unlisten => unlisten(), () => {});
+    };
   }, []);
   const ToolPage = path === "/tasks" ? null : pages[path];
   return <>
@@ -134,28 +162,7 @@ function DesktopApp({ openSettingsOnLaunch }: { openSettingsOnLaunch: boolean })
             <span className="oop-dock-label" aria-hidden="true">{label}</span>
           </Link>
         ))}
-        <Menu.Root modal={false}>
-          <Menu.Trigger aria-label="颜色模式">
-            <ColorModeIcon size={20} aria-hidden="true" />
-            <span className="oop-dock-label" aria-hidden="true">颜色模式 · {currentMode.label}</span>
-          </Menu.Trigger>
-          <Menu.Portal>
-            <Menu.Positioner className="oop-dock-menu-positioner" side={colorMenuSide} sideOffset={14} collisionPadding={8} positionMethod="fixed">
-              <Menu.Popup className="oop-dock-menu" aria-label="颜色模式">
-                <Menu.RadioGroup value={colorMode} onValueChange={(value: string) => {
-                  const mode = colorModes.find(item => item.id === value);
-                  if (mode) settings.setColorMode(mode.id);
-                }}>
-                  {colorModes.map(({ id, label, icon: Icon }) => <Menu.RadioItem key={id} value={id} closeOnClick className="oop-dock-menu-item">
-                    <Menu.RadioItemIndicator className="oop-dock-menu-dot" aria-hidden="true" />
-                    <Icon size={17} aria-hidden="true" />
-                    <span>{label}</span>
-                  </Menu.RadioItem>)}
-                </Menu.RadioGroup>
-              </Menu.Popup>
-            </Menu.Positioner>
-          </Menu.Portal>
-        </Menu.Root>
+        <ColorModeMenu value={colorMode} onChange={settings.setColorMode} dockSide={colorMenuSide} />
         <button className="oop-dock-settings" type="button" aria-label="设置" aria-haspopup="dialog"
           onClick={() => setSettingsCategory("general")}>
           <Settings size={20} aria-hidden="true" />
@@ -165,11 +172,12 @@ function DesktopApp({ openSettingsOnLaunch }: { openSettingsOnLaunch: boolean })
       {ToolPage ? <ToolPage /> : <ResearchProjects allTasks taskDefaultDueTime={taskDueTime} />}
       {!settingsCategory && settings.preferencesError && <p className="oop-dock-preference-error" role="alert">{settings.preferencesError}</p>}
       {settings.available && !settingsCategory && <button className="button primary oop-update-notification" type="button"
-        onClick={() => setSettingsCategory("updates")}>
+        onClick={() => setSettingsCategory("about")}>
         <ArrowUpCircle size={16} aria-hidden="true" /> OOP {settings.available.version} 可更新
       </button>}
       {settingsCategory && <DesktopSettings settings={settings} initialCategory={settingsCategory} onClose={() => setSettingsCategory(null)} />}
     </div>
+    <Toaster />
   </>;
 }
 

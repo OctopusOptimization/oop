@@ -6,8 +6,8 @@ import { type FormEvent, useState } from "react";
 import { ArrowUpRight, LoaderCircle, Search } from "lucide-react";
 import type { CasIndex } from "../../lib/journal-cas";
 import type { Journal } from "../../lib/journals";
-import { CasRankingsImport, JournalRatings } from "./journal-ratings";
-import { EasyScholarSettingsPanel } from "./easyscholar-settings";
+import { useScholarSettingsRevision, useStoredCasRankings } from "../../lib/journal-settings";
+import { JournalRatings } from "./journal-ratings";
 
 const examples = ["Nature", "The Lancet", "Acta Physica Sinica"];
 const numberFormat = new Intl.NumberFormat("zh-CN");
@@ -84,8 +84,8 @@ function JournalRecord({ journal, cas, first, providerRevision }: { journal: Jou
 export function JournalSearch() {
   const [input, setInput] = useState("");
   const [results, setResults] = useState<Results>({ state: "idle" });
-  const [cas, setCas] = useState<CasIndex>();
-  const [providerRevision, setProviderRevision] = useState(0);
+  const { rankings: cas } = useStoredCasRankings();
+  const providerRevision = useScholarSettingsRevision();
   const loading = results.state === "loading";
 
   async function search(raw: string) {
@@ -144,10 +144,6 @@ export function JournalSearch() {
             数据来源 Crossref <ArrowUpRight size={15} aria-hidden="true" />
             <span className="sr-only">（在新标签页打开）</span>
           </a>
-        </div>
-        <div className="journal-tools">
-          <EasyScholarSettingsPanel onChange={() => setProviderRevision(value => value + 1)} />
-          <CasRankingsImport onImport={setCas} />
         </div>
         <p className="journal-status" role="status">
           {results.state === "loading" && <>正在检索「{results.query}」…</>}

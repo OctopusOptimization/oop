@@ -1,25 +1,30 @@
 "use client";
 
-import { type FormEvent, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import { type FormEvent, type ReactNode, useEffect, useId, useMemo, useRef, useState } from "react";
+import { toast } from "sonner";
 import {
-  Check, ChevronDown, CircleHelp, Copy, Download, LoaderCircle, Search, Trash2, X,
+  Bookmark, Check, ChevronDown, CircleHelp, Copy, Download, Library, LoaderCircle, Plus, Search, Trash2, X,
 } from "lucide-react";
 import { StudioHeader } from "../components/studio-header";
 import { defaultFormat, formats, formatReferences, type Format, type Output } from "../lib/formats";
 import { downloadText } from "../lib/download-text";
+import { isLiteratureChange, readLiteratureLibrary, referenceKey, setLiteratureFavorite, type SavedReference } from "../lib/literature-library";
 import { lookupReferenceRequest } from "../lib/reference-api";
 import {
-  authorLabel, batchLimit, exampleLines, exampleList, identify, labels,
-  nameFromString, splitInput, textDate, yearOf,
-  type InputMode, type LookupResult, type Reference,
+  authorLabel, batchLimit, exampleReferences, identify, labels,
+  nameFromString, normalizeReferenceInput, textDate, yearOf,
+  type LookupResult, type Reference,
 } from "../lib/references";
 
+type SourceRow = { id: string; raw: string };
 type Entry = {
   id: string;
   raw: string;
-  state: "draft" | "queued" | "done";
+  state: "queued" | "retrying" | "done";
   result?: LookupResult;
 };
+
+const emptySource: SourceRow = { id: "initial", raw: "" };
 
 const typeLabels: Record<string, string> = {
   "article-journal": "期刊论文", "paper-conference": "会议论文", article: "预印本",
@@ -40,100 +45,135 @@ function titleFor(entry: Entry) {
   return entry.raw;
 }
 
-function makeEntries(raws: string[], state: Entry["state"]): Entry[] {
-  return raws.map(raw => ({ id: crypto.randomUUID(), raw, state }));
+function ReferenceDetails({ item }: { item: Reference }) {
+  const authors = authorLabel(item);
+  const venue = item["container-title"] ?? item.publisher ?? item.archive;
+  const year = yearOf(item);
+  const publication = [year, item.volume && `${item.volume} 卷`, item.issue && `${item.issue} 期`, item.page && `页码 ${item.page}`]
+    .filter(Boolean).join(" · ");
+  return <dl className="result-details">
+    {authors && <div><dt>作者</dt><dd>{authors}</dd></div>}
+    {venue && <div><dt>{item.type === "article-journal" && item["container-title"] ? "期刊" : "发表来源"}</dt><dd>{venue}</dd></div>}
+    {publication && <div><dt>出版</dt><dd>{publication}</dd></div>}
+    {item.DOI && <div><dt>DOI</dt>
+      <dd><a href={`https://doi.org/${item.DOI.split("/").map(encodeURIComponent).join("/")}`} target="_blank" rel="noreferrer">{item.DOI}</a></dd>
+    </div>}
+    {item.PMID && <div><dt>PMID</dt><dd>{item.PMID}</dd></div>}
+    {item.ISBN && <div><dt>ISBN</dt><dd>{item.ISBN}</dd></div>}
+    {item.archive_location && <div><dt>{item.archive === "arXiv" ? "arXiv" : "存档编号"}</dt><dd>{item.archive_location}</dd></div>}
+  </dl>;
 }
 
 export default function CitationStudio() {
-  const [mode, setMode] = useState<InputMode>("lines");
-  const [input, setInput] = useState("");
+  const [view, setView] = useState<"lookup" | "library">("lookup");
+  const [saved, setSaved] = useState<SavedReference[]>([]);
+  const [sourceRows, setSourceRows] = useState<SourceRow[]>([emptySource]);
   const [entries, setEntries] = useState<Entry[]>([]);
   const [busy, setBusy] = useState(false);
-  const [preparedInput, setPreparedInput] = useState<string | null>(null);
-  const [submitted, setSubmitted] = useState<{ input: string; mode: InputMode } | null>(null);
+  const [submitted, setSubmitted] = useState<string[]>([]);
   const [format, setFormat] = useState<Format>(defaultFormat);
-  const [formatted, setFormatted] = useState<Output & { items: Reference[]; format: Format }>();
-  const [formatError, setFormatError] = useState(false);
-  const [formatRetry, setFormatRetry] = useState(0);
-  const [note, setNote] = useState("");
+  const [abbreviateJournals, setAbbreviateJournals] = useState(false);
+  const [selected, setSelected] = useState<Set<string>>(() => new Set());
+  const [citation, setCitation] = useState<{ items: Reference[]; batch: boolean }>();
   const [expanded, setExpanded] = useState<string | null>(null);
   const [editing, setEditing] = useState<Entry | null>(null);
   const [showHelp, setShowHelp] = useState(false);
-  const inputRef = useRef<HTMLTextAreaElement>(null);
-  const reviewRef = useRef<HTMLElement>(null);
+  const inputId = useId();
 
-  const raws = useMemo(() => splitInput(input, mode), [input, mode]);
-  const items = useMemo(() => entries.flatMap(entry => entry.result?.item ? [entry.result.item] : []), [entries]);
-  const draft = mode === "list" && preparedInput === input && entries.some(entry => entry.state === "draft");
-  const sourceChanged = !draft && entries.length > 0 && (
-    !submitted || submitted.input !== input || submitted.mode !== mode
+  const raws = sourceRows.map(row => normalizeReferenceInput(row.raw)).filter(Boolean);
+  const matched = entries.flatMap(entry => entry.result?.item ? [{ id: entry.id, item: entry.result.item }] : []);
+  const selectedItems = matched.filter(entry => selected.has(entry.id)).map(entry => entry.item);
+  const savedKeys = useMemo(() => new Set(saved.map(record => referenceKey(record.item))), [saved]);
+  const sourceChanged = entries.length > 0 && (
+    submitted.length !== raws.length || raws.some((raw, index) => raw !== submitted[index])
   );
-  const overLimit = !draft && raws.length > batchLimit;
   const unresolved = entries.filter(entry => entry.state === "done" && !entry.result?.item).length;
   const finished = entries.filter(entry => entry.state === "done").length;
-  const ready = formatted?.items === items && formatted.format === format;
-  const output = ready && !sourceChanged ? formatted : undefined;
-  const canSearch = !busy && !overLimit && (draft ? entries.some(entry => entry.raw.trim()) : raws.length > 0);
-  const needsReview = entries.length > 0 && !draft;
-  let previewMessage = "等待文献导入";
-  if (sourceChanged) previewMessage = "输入已修改，请重新检索";
-  else if (items.length) previewMessage = formatError ? "引文样式加载失败" : "正在格式化";
-  else if (busy) previewMessage = "正在检索文献";
-  else if (needsReview) previewMessage = "暂无可导出的文献";
+  const canSearch = !busy && raws.length > 0;
 
   useEffect(() => {
-    if (!items.length || sourceChanged) return;
-    let current = true;
-    formatReferences(items, format).then(value => {
-      if (current) {
-        setFormatted({ ...value, items, format });
-        setFormatError(false);
+    function refresh() {
+      try {
+        setSaved(readLiteratureLibrary(localStorage));
+      } catch {
+        toast.error("无法读取本机文献库。", { duration: 5000 });
       }
-    }).catch(() => { if (current) setFormatError(true); });
-    return () => { current = false; };
-  }, [items, format, formatRetry, sourceChanged]);
+    }
+    function onStorage(event: StorageEvent) {
+      if (isLiteratureChange(event)) refresh();
+    }
+    refresh();
+    window.addEventListener("storage", onStorage);
+    return () => window.removeEventListener("storage", onStorage);
+  }, []);
+
+  function saveFavorite(item: Reference, favorite: boolean) {
+    try {
+      setLiteratureFavorite(localStorage, item, favorite);
+      setSaved(readLiteratureLibrary(localStorage));
+      toast.success(favorite ? "已添加到文献库。" : "已从文献库移除。");
+    } catch {
+      toast.error("无法保存本机文献库。", { description: "请检查存储权限或可用空间。", duration: 5000 });
+    }
+  }
 
   function reset() {
-    setInput("");
+    setSourceRows([emptySource]);
     setEntries([]);
-    setPreparedInput(null);
-    setSubmitted(null);
+    setSubmitted([]);
     setExpanded(null);
-    setNote("");
-    setFormatError(false);
-    inputRef.current?.focus();
+    setSelected(new Set());
+    focusSource(emptySource.id);
   }
 
-  function changeSource(value: string, nextMode: InputMode) {
-    if (value === input && nextMode === mode) return;
-    if (draft) setEntries([]);
-    setInput(value);
-    setMode(nextMode);
-    setPreparedInput(null);
-    setNote("");
+  function focusSource(id: string) {
+    requestAnimationFrame(() => document.getElementById(`${inputId}-${id}`)?.focus());
   }
 
-  async function fetchEntry(entry: Entry) {
+  function loadExamples() {
+    const examples = exampleReferences.map(raw => ({ id: crypto.randomUUID(), raw }));
+    setSourceRows(examples);
+    focusSource(examples[0].id);
+  }
+
+  function addSource() {
+    if (sourceRows.length >= batchLimit) return;
+    const row = { id: crypto.randomUUID(), raw: "" };
+    setSourceRows(current => [...current, row]);
+    focusSource(row.id);
+  }
+
+  function removeSource(index: number) {
+    const remaining = sourceRows.filter((_, position) => position !== index);
+    setSourceRows(remaining);
+    focusSource(remaining[Math.min(index, remaining.length - 1)].id);
+  }
+
+  async function fetchEntry(entry: Entry, retryTransient = false) {
     let result: LookupResult;
     try {
       result = await lookupReferenceRequest(entry.raw);
+      if (retryTransient && result.retryable) {
+        setEntries(current => current.map(row => row.id === entry.id ? { ...row, state: "retrying" } : row));
+        await new Promise(resolve => setTimeout(resolve, 650));
+        result = await lookupReferenceRequest(entry.raw);
+      }
     } catch {
-      result = { kind: identify(entry.raw).kind, message: "连接失败或请求超时，可以重试。" };
+      result = { kind: identify(entry.raw).kind, message: "检索失败，可以重试。" };
     }
     setEntries(current => current.map(row => row.id === entry.id ? { ...row, state: "done", result } : row));
   }
 
-  async function run(queued: Entry[]) {
-    if (!queued.length) return;
-    setSubmitted({ input, mode });
+  async function run(raws: string[]) {
+    const queued: Entry[] = raws.map(raw => ({ id: crypto.randomUUID(), raw, state: "queued" }));
+    setSubmitted(raws);
     setEntries(queued);
     setExpanded(null);
-    setFormatError(false);
-    setNote("");
+    setSelected(new Set());
     setBusy(true);
     let next = 0;
     const runners = Array.from({ length: Math.min(3, queued.length) }, async () => {
-      while (next < queued.length) await fetchEntry(queued[next++]);
+      while (next < queued.length) await fetchEntry(queued[next++], queued.length > 1);
     });
     await Promise.all(runners);
     setBusy(false);
@@ -141,23 +181,7 @@ export default function CitationStudio() {
 
   function submit(event: FormEvent) {
     event.preventDefault();
-    if (!canSearch) return;
-    if (draft) {
-      const queued = entries.filter(entry => entry.raw.trim()).map(entry => ({ ...entry, raw: entry.raw.trim(), state: "queued" as const }));
-      if (queued.length) void run(queued);
-      return;
-    }
-    if (mode === "list") {
-      setEntries(makeEntries(raws, "draft"));
-      setPreparedInput(input);
-      setSubmitted(null);
-      setExpanded(null);
-      setNote("");
-      requestAnimationFrame(() => {
-        reviewRef.current?.focus({ preventScroll: true });
-        reviewRef.current?.scrollIntoView({ block: "start" });
-      });
-    } else void run(makeEntries(raws, "queued"));
+    if (canSearch) void run(raws);
   }
 
   async function retry(entry: Entry) {
@@ -166,12 +190,327 @@ export default function CitationStudio() {
   }
 
   function select(entry: Entry, item: Reference) {
-    setFormatError(false);
     setEntries(current => current.map(row => row.id === entry.id ? {
       ...row, state: "done", result: { kind: identify(row.raw).kind, ...row.result, item, message: undefined },
     } : row));
     setExpanded(null);
   }
+
+  function toggleSelection(id: string, checked: boolean) {
+    setSelected(current => {
+      const next = new Set(current);
+      if (checked) next.add(id);
+      else next.delete(id);
+      return next;
+    });
+  }
+
+  return (
+    <>
+      <StudioHeader active="citations" />
+
+      <main className="frame main">
+        <section className="tool-intro citation-intro" aria-labelledby="citation-title">
+          <div>
+            <h1 id="citation-title">文献检索</h1>
+            <p>按 DOI、标题或完整参考文献检索。</p>
+          </div>
+          <button type="button" className="quiet" aria-haspopup="dialog" onClick={() => setShowHelp(true)}>
+            <ButtonIcon><CircleHelp size={17} /></ButtonIcon>使用说明
+          </button>
+        </section>
+
+        <div className="literature-nav">
+          <div className="segments literature-tabs" role="group" aria-label="文献视图">
+            <button type="button" aria-pressed={view === "lookup"} onClick={() => setView("lookup")}>
+              <Search size={16} aria-hidden="true" /> 检索
+            </button>
+            <button type="button" aria-pressed={view === "library"} onClick={() => setView("library")}>
+              <Library size={16} aria-hidden="true" /> 文献库
+              {saved.length > 0 && <span className="literature-count" aria-hidden="true">{saved.length}</span>}
+            </button>
+          </div>
+        </div>
+
+        {view === "library" ? <LiteratureLibrary saved={saved} onRemove={item => saveFavorite(item, false)}
+          onGenerate={(items, batch) => setCitation({ items, batch })} /> : <div className="workspace">
+          <section className="panel import-panel" id="citation-import" aria-labelledby="input-title" tabIndex={-1}>
+            <div className="panel-head">
+              <h2 id="input-title">原始文献</h2>
+              <button type="button" className="quiet accent" disabled={busy} onClick={loadExamples}>
+                载入示例
+              </button>
+            </div>
+
+            <form onSubmit={submit} className="input-form">
+              <div className="source-rows">
+                {sourceRows.map((row, index) => {
+                  const rowId = `${inputId}-${row.id}`;
+                  return <div className="source-row" key={row.id}>
+                    <label className="source-row-label" htmlFor={rowId}>第 {index + 1} 条文献</label>
+                    <textarea
+                      id={rowId}
+                      className="source-input"
+                      spellCheck={false}
+                      disabled={busy}
+                      value={row.raw}
+                      rows={2}
+                      maxLength={3000}
+                      placeholder={index === 0 ? "例如 10.1038/nature14539" : "粘贴 DOI、标题或完整参考文献"}
+                      onChange={event => {
+                        const raw = event.target.value;
+                        setSourceRows(current => current.map(source => source.id === row.id ? { ...source, raw } : source));
+                      }}
+                    />
+                    {sourceRows.length > 1 && <button className="icon-only quiet source-remove" type="button"
+                      aria-label={`删除第 ${index + 1} 条原始文献`} title="删除此输入框" disabled={busy}
+                      onClick={() => removeSource(index)}>
+                      <Trash2 size={16} aria-hidden="true" />
+                    </button>}
+                  </div>;
+                })}
+              </div>
+              <div className="input-meta">
+                <button type="button" className="quiet accent" disabled={busy || sourceRows.length >= batchLimit} onClick={addSource}>
+                  <ButtonIcon><Plus size={16} /></ButtonIcon>新增一条
+                </button>
+                <span>{sourceRows.length >= batchLimit ? `已达 ${batchLimit} 条上限` : `已填写 ${raws.length} 条`}</span>
+              </div>
+
+              <div className="input-actions">
+                <button className="quiet" type="button" disabled={busy || (sourceRows.length === 1 && !sourceRows[0].raw && !entries.length)} onClick={reset}>
+                  清空
+                </button>
+                <button className="button primary" type="submit" disabled={!canSearch}>
+                  <ButtonIcon>{busy ? <LoaderCircle className="spin" size={16} /> : <Search size={16} />}</ButtonIcon>
+                  {busy ? "正在检索" : "检索文献"}
+                </button>
+              </div>
+            </form>
+          </section>
+
+          <section className="panel review" id="citation-review" aria-labelledby="review-title" tabIndex={-1}>
+            <div className="panel-head">
+              <h2 id="review-title">检索结果</h2>
+              {entries.length > 0 && <span className="subtle count-label" role="status">
+                {sourceChanged ? "上次结果 · 输入已修改" : busy ? "已处理 " + finished + " / " + entries.length + " 条"
+                  : matched.length + " 条已匹配" + (unresolved ? " · " + unresolved + " 条待核对" : "")}
+              </span>}
+            </div>
+            {!entries.length && <p className="empty-review">检索后可查看题录、收藏文献或生成引文。</p>}
+            {sourceChanged && <p className="empty-review result-notice">请重新检索，再从当前输入生成引文。</p>}
+            {!sourceChanged && matched.length > 0 && <ReferenceSelection total={matched.length} count={selectedItems.length}
+              label="全选已匹配文献" onSelectAll={checked => setSelected(checked ? new Set(matched.map(entry => entry.id)) : new Set())}
+              onGenerate={() => setCitation({ items: selectedItems, batch: true })} />}
+            {entries.length > 0 && <ol className="entries">
+              {entries.map((entry, index) => {
+                const item = entry.result?.item;
+                const favorite = !!item && savedKeys.has(referenceKey(item));
+                const candidates = entry.result?.candidates ?? [];
+                const processing = entry.state === "queued" || entry.state === "retrying";
+                const kind = entry.result?.kind ?? identify(entry.raw).kind;
+                return <li key={entry.id} className="entry" data-selected={!!item && !sourceChanged && selected.has(entry.id)}>
+                  <div className="entry-body">
+                    {item && !sourceChanged
+                      ? <input className="entry-select" type="checkbox" checked={selected.has(entry.id)}
+                          aria-label={`选择第 ${index + 1} 条文献：${item.title}`}
+                          onChange={event => toggleSelection(entry.id, event.target.checked)} />
+                      : <span className="entry-number" aria-hidden="true">{index + 1}</span>}
+                    <div className="entry-content">
+                      <div className="entry-status">
+                        <span className="kind">{item ? typeLabels[item.type] ?? labels[kind] : labels[kind]}</span>
+                        <span className={"status " + (item ? "success" : processing ? "pending" : "review-needed")}>
+                          {item ? <Check size={13} aria-hidden="true" /> : processing ? <LoaderCircle className="spin" size={12} aria-hidden="true" /> : null}
+                          {item ? "已匹配" : entry.state === "retrying" ? "重试中" : processing ? "检索中" : candidates.length ? "待选择" : "待补录"}
+                        </span>
+                        {entry.result?.source && <span className="source-label">{entry.result.source}</span>}
+                      </div>
+                      <h3>{titleFor(entry)}</h3>
+                      {item && <ReferenceDetails item={item} />}
+                      {entry.result?.message && <p className="entry-meta">{entry.result.message}</p>}
+                      {item && item.title !== entry.raw && <details className="original"><summary>原始输入</summary><p>{entry.raw}</p></details>}
+                    </div>
+                    <div className="entry-actions">
+                      {entry.state === "done" && !sourceChanged && <>
+                        {candidates.length > 0
+                          ? <button className="quiet accent" type="button" aria-expanded={expanded === entry.id} onClick={() => setExpanded(expanded === entry.id ? null : entry.id)}>候选 {candidates.length} 条</button>
+                          : !item && <button className="quiet accent" type="button" onClick={() => void retry(entry)}>重试</button>}
+                        <button className="quiet" type="button" onClick={() => setEditing(entry)}>
+                          {item ? "编辑" : "补录"}
+                        </button>
+                        {item && <>
+                          <button className="quiet literature-bookmark" type="button" aria-pressed={favorite}
+                            aria-label={`收藏文献：${item.title}`} title={favorite ? "取消收藏" : "添加到文献库"}
+                            onClick={() => saveFavorite(item, !favorite)}>
+                            <Bookmark size={16} fill={favorite ? "currentColor" : "none"} aria-hidden="true" />
+                            {favorite ? "已收藏" : "收藏"}
+                          </button>
+                          <button className="button secondary" type="button" aria-label={`生成引文：${item.title}`}
+                            onClick={() => setCitation({ items: [item], batch: false })}>生成引文</button>
+                        </>}
+                      </>}
+                      {!processing && <button className="icon-only quiet" type="button" aria-label={"删除第 " + (index + 1) + " 条"} onClick={() => {
+                        setEntries(current => current.filter(row => row.id !== entry.id));
+                        toggleSelection(entry.id, false);
+                        setExpanded(null);
+                      }}><Trash2 size={16} /></button>}
+                    </div>
+                  </div>
+                  {!sourceChanged && expanded === entry.id && <ul className="candidates">
+                    {candidates.map(candidate => <li key={candidate.id}>
+                      <div><strong>{candidate.title}</strong><p>{describe(candidate)}</p></div>
+                      <button className="button secondary" type="button" onClick={() => select(entry, candidate)}>选用</button>
+                    </li>)}
+                  </ul>}
+                </li>;
+              })}
+            </ol>}
+          </section>
+
+        </div>}
+      </main>
+
+      {editing && <EditDialog key={editing.id} entry={editing} onClose={() => setEditing(null)} onSave={item => { select(editing, item); setEditing(null); }} />}
+      {citation && <CitationDialog items={citation.items} batch={citation.batch} format={format}
+        onFormatChange={setFormat} abbreviateJournals={abbreviateJournals} onAbbreviationChange={setAbbreviateJournals}
+        onClose={() => setCitation(undefined)} />}
+      {showHelp && <Dialog title="使用说明" onClose={() => setShowHelp(false)}>
+        <div className="help-copy">
+          <p>每个输入框填写一篇文献。同一篇参考文献可以跨行粘贴。ISBN 和 PMID 可以带前缀。</p>
+          <p>点击「新增一条」可继续添加，最多 {batchLimit} 条。检索会跳过空白输入框。</p>
+          <p>标题或原始引文可能对应多个版本。请核对作者、年份和来源，或补录缺失字段。</p>
+          <p>在检索结果中点击「收藏」可将题录保存到本机文献库。从结果或文献库中可生成单篇引文，也可勾选多篇后批量生成。</p>
+          <p>选择 BibTeX 可下载用于 LaTeX 的 <code>.bib</code> 文件。</p>
+          <p>检索会向相应的外部文献数据源提交查询。</p>
+        </div>
+      </Dialog>}
+    </>
+  );
+}
+
+function ReferenceSelection({ total, count, label, onSelectAll, onGenerate }: {
+  total: number; count: number; label: string; onSelectAll: (checked: boolean) => void; onGenerate: () => void;
+}) {
+  const input = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    if (input.current) input.current.indeterminate = count > 0 && count < total;
+  }, [count, total]);
+  return <div className="results-toolbar">
+    <label className="result-select-all">
+      <input ref={input} type="checkbox" checked={count === total} onChange={event => onSelectAll(event.target.checked)} />
+      {label}
+    </label>
+    <div className="result-batch">
+      <span className="subtle count-label">已选 {count} 条</span>
+      <button type="button" className="button primary" disabled={!count} onClick={onGenerate}>批量生成引文</button>
+    </div>
+  </div>;
+}
+
+function LiteratureLibrary({ saved, onRemove, onGenerate }: {
+  saved: SavedReference[]; onRemove: (item: Reference) => void; onGenerate: (items: Reference[], batch: boolean) => void;
+}) {
+  const [query, setQuery] = useState("");
+  const [selected, setSelected] = useState<Set<string>>(() => new Set());
+  const terms = query.toLocaleLowerCase().trim().split(/\s+/).filter(Boolean);
+  const visible = saved.filter(({ item }) => {
+    const searchable = [item.title, authorLabel(item), item["container-title"], item.publisher, item.DOI, item.PMID, item.ISBN, item.archive_location]
+      .filter(Boolean).join(" ").toLocaleLowerCase();
+    return terms.every(term => searchable.includes(term));
+  });
+  const selectedItems = visible.filter(({ item }) => selected.has(referenceKey(item))).map(({ item }) => item);
+
+  function setSelectedItem(key: string, checked: boolean) {
+    setSelected(current => {
+      const next = new Set(current);
+      if (checked) next.add(key);
+      else next.delete(key);
+      return next;
+    });
+  }
+
+  return <section className="panel review literature-library" aria-labelledby="literature-library-title">
+    <div className="panel-head">
+      <h2 id="literature-library-title">已收藏文献</h2>
+      <span className="subtle count-label" role="status">
+        {terms.length ? `找到 ${visible.length} / ${saved.length} 条` : `共 ${saved.length} 条`}
+      </span>
+    </div>
+    {saved.length > 0 && <div className="literature-search-row">
+      <label className="literature-search">
+        <Search size={17} aria-hidden="true" />
+        <input type="search" aria-label="搜索文献库" placeholder="搜索标题、作者、期刊或 DOI" value={query}
+          onChange={event => { setQuery(event.target.value); setSelected(new Set()); }} />
+      </label>
+    </div>}
+    {!visible.length && <p className="empty-review">
+      {saved.length ? "没有匹配的收藏文献。" : "在检索结果中点击「收藏」，即可将文献添加到这里。"}
+    </p>}
+    {visible.length > 0 && <>
+      <ReferenceSelection total={visible.length} count={selectedItems.length} label="全选当前文献"
+        onSelectAll={checked => setSelected(checked ? new Set(visible.map(({ item }) => referenceKey(item))) : new Set())}
+        onGenerate={() => onGenerate(selectedItems, true)} />
+      <ul className="entries">
+        {visible.map(({ item }) => {
+          const key = referenceKey(item);
+          return <li key={key} className="entry" data-selected={selected.has(key)}>
+            <div className="entry-body">
+              <input className="entry-select" type="checkbox" checked={selected.has(key)} aria-label={`选择文献：${item.title}`}
+                onChange={event => setSelectedItem(key, event.target.checked)} />
+              <div className="entry-content">
+                <span className="source-label">{typeLabels[item.type] ?? "文献"}</span>
+                <h3>{item.title}</h3>
+                <ReferenceDetails item={item} />
+              </div>
+              <div className="entry-actions">
+                <button className="button secondary" type="button" aria-label={`生成引文：${item.title}`}
+                  onClick={() => onGenerate([item], false)}>生成引文</button>
+                <button className="quiet icon-only" type="button" aria-label={`移出文献库：${item.title}`} title="移出文献库"
+                  onClick={() => { onRemove(item); setSelectedItem(key, false); }}><Trash2 size={16} aria-hidden="true" /></button>
+              </div>
+            </div>
+          </li>;
+        })}
+      </ul>
+    </>}
+  </section>;
+}
+
+function Dialog({ title, children, onClose, className }: {
+  title: string; children: ReactNode; onClose: () => void; className?: string;
+}) {
+  const ref = useRef<HTMLDialogElement>(null);
+  useEffect(() => { ref.current?.showModal(); }, []);
+  return <dialog ref={ref} aria-label={title} className={className ? `dialog ${className}` : "dialog"}
+    onCancel={onClose} onClick={event => { if (event.target === event.currentTarget) onClose(); }}>
+    <div className="dialog-content">
+      <div className="dialog-head"><h2>{title}</h2><button className="quiet icon-only" type="button" aria-label="关闭" onClick={onClose}><X size={20} /></button></div>
+      {children}
+    </div>
+  </dialog>;
+}
+
+function CitationDialog({ items, batch, format, abbreviateJournals, onAbbreviationChange, onFormatChange, onClose }: {
+  items: Reference[]; batch: boolean; format: Format;
+  abbreviateJournals: boolean; onAbbreviationChange: (enabled: boolean) => void;
+  onFormatChange: (format: Format) => void; onClose: () => void;
+}) {
+  const [result, setResult] = useState<{ format: Format; attempt: number; abbreviated: boolean; output?: Output }>();
+  const [attempt, setAttempt] = useState(0);
+  const [notice, setNotice] = useState("");
+  const useAbbreviations = format.id === "bibtex" && abbreviateJournals;
+  const current = result?.format === format && result.attempt === attempt && result.abbreviated === useAbbreviations ? result : undefined;
+  const output = current?.output;
+
+  useEffect(() => {
+    let active = true;
+    formatReferences(items, format, { abbreviateJournals: useAbbreviations }).then(value => {
+      if (active) setResult({ format, attempt, abbreviated: useAbbreviations, output: value });
+    }).catch(() => {
+      if (active) setResult({ format, attempt, abbreviated: useAbbreviations });
+    });
+    return () => { active = false; };
+  }, [items, format, attempt, useAbbreviations]);
 
   async function copyOutput() {
     if (!output?.text) return;
@@ -186,219 +525,60 @@ export default function CitationStudio() {
           await navigator.clipboard.writeText(output.text);
         }
       } else await navigator.clipboard.writeText(output.text);
-      setNote("已复制到剪贴板。");
+      setNotice("已复制到剪贴板。");
     } catch {
-      setNote("无法访问剪贴板，可选中文字复制或下载。");
+      setNotice("无法访问剪贴板，可选中文字复制或下载。");
     }
   }
 
-  function changeFormat(value: string) {
-    const next = formats.find(style => style.id === value);
-    if (next) { setFormat(next); setFormatError(false); setNote(""); }
-  }
-
-  return (
-    <>
-      <StudioHeader active="citations" />
-
-      <main className="frame main">
-        <section className="tool-intro citation-intro" aria-labelledby="citation-title">
-          <div>
-            <h1 id="citation-title">引文生成</h1>
-            <p>按 DOI 或文献标题检索，也可导入整份参考文献。</p>
-          </div>
-          <button type="button" className="quiet" aria-haspopup="dialog" onClick={() => setShowHelp(true)}>
-            <ButtonIcon><CircleHelp size={17} /></ButtonIcon>使用说明
-          </button>
-        </section>
-
-        <div className="workspace">
-          <section className="panel import-panel" id="citation-import" aria-labelledby="input-title" tabIndex={-1}>
-            <div className="panel-head">
-              <h2 id="input-title">原始文献</h2>
-              <button type="button" className="quiet accent" disabled={busy} onClick={() => {
-                changeSource(mode === "lines" ? exampleLines : exampleList, mode);
-                inputRef.current?.focus();
-              }}>
-                载入示例
-              </button>
-            </div>
-
-            <form onSubmit={submit} className="input-form" id="citation-input-form">
-              <div className="segments" role="group" aria-label="输入模式">
-                <button type="button" aria-pressed={mode === "lines"} disabled={busy} onClick={() => changeSource(input, "lines")}>
-                  每行一条
-                </button>
-                <button type="button" aria-pressed={mode === "list"} disabled={busy} onClick={() => changeSource(input, "list")}>
-                  整份列表
-                </button>
-              </div>
-              <textarea
-                ref={inputRef}
-                aria-label={mode === "lines" ? "每行粘贴一条文献" : "粘贴整份参考文献列表"}
-                aria-describedby="input-hint"
-                className="source-input"
-                spellCheck={false}
-                disabled={busy}
-                value={input}
-                maxLength={150000}
-                placeholder={mode === "lines" ? "粘贴 DOI、网址或文献标题\n\n例如 10.1038/nature14539" : "粘贴整份参考文献列表\n\n[1] LeCun Y, Bengio Y, Hinton G. Deep learning.\n    Nature, 2015, 521: 436–444.\n[2] …"}
-                onChange={event => changeSource(event.target.value, mode)}
-              />
-              <div className="input-meta" id="input-hint">
-                <span>{overLimit ? "请减少条目后再检索。" : mode === "lines" ? "支持混合粘贴标识符、网址和标题。" : "支持编号、空行分段和跨行条目。"}</span>
-                <span className={raws.length > batchLimit && !draft ? "too-many" : ""}>{draft ? entries.length : raws.length} / {batchLimit} 条</span>
-              </div>
-
-              <div className="input-actions">
-                <button className="quiet" type="button" disabled={busy || (!input && !entries.length)} onClick={reset}>
-                  清空
-                </button>
-                <button className="button primary" type="submit" disabled={!canSearch}>
-                  <ButtonIcon>{busy ? <LoaderCircle className="spin" size={16} /> : <Search size={16} />}</ButtonIcon>
-                  {busy ? "正在检索" : draft ? "检索分段" : mode === "list" ? "预览拆分" : "检索文献"}
-                </button>
-              </div>
-            </form>
-          </section>
-
-          <section className="panel review" id="citation-review" aria-labelledby="review-title" ref={reviewRef} tabIndex={-1}>
-            <div className="panel-head">
-              <h2 id="review-title">{draft ? "拆分预览" : "文献核对"}</h2>
-              {draft ? <span className="subtle count-label">可修改或删除条目</span> :
-                entries.length > 0 && <span className="subtle count-label">{sourceChanged ? "上次结果" : busy ? "已处理 " + finished + " / " + entries.length + " 条" : items.length + " 条已匹配" + (unresolved ? " · " + unresolved + " 条待核对" : "")}</span>}
-            </div>
-            {!entries.length && <p className="empty-review">检索后可查看题录、选择候选文献或手动补录。</p>}
-            {entries.length > 0 && <ol className="entries">
-              {entries.map((entry, index) => {
-                const item = entry.result?.item;
-                const candidates = entry.result?.candidates ?? [];
-                const processing = entry.state === "queued";
-                const kind = entry.result?.kind ?? identify(entry.raw).kind;
-                return <li key={entry.id} className="entry">
-                  <div className="entry-body">
-                    <span className="entry-number" aria-hidden="true">{String(index + 1).padStart(2, "0")}</span>
-                    {entry.state === "draft"
-                      ? <textarea aria-label={"第 " + (index + 1) + " 条原文"} value={entry.raw} onChange={event =>
-                        setEntries(current => current.map(row => row.id === entry.id ? { ...row, raw: event.target.value } : row))
-                      } />
-                      : <div className="entry-content">
-                        <div className="entry-status">
-                          <span className="kind">{labels[kind]}</span>
-                          <span className={"status " + (item ? "success" : processing ? "pending" : "review-needed")}>
-                            {item ? <Check size={13} aria-hidden="true" /> : processing ? <LoaderCircle className="spin" size={12} aria-hidden="true" /> : null}
-                            {item ? "可导出" : processing ? "检索中" : candidates.length ? "待选择" : "待补录"}
-                          </span>
-                          {entry.result?.source && <span className="source-label">{entry.result.source}</span>}
-                        </div>
-                        <h3>{titleFor(entry)}</h3>
-                        {describe(item) && <p className="entry-meta">{describe(item)}</p>}
-                        {entry.result?.message && <p className="entry-meta">{entry.result.message}</p>}
-                        {item && item.title !== entry.raw && <details className="original"><summary>原始输入</summary><p>{entry.raw}</p></details>}
-                      </div>}
-                    <div className="entry-actions">
-                      {entry.state === "done" && <>
-                        {candidates.length > 0
-                          ? <button className="quiet accent" type="button" aria-expanded={expanded === entry.id} onClick={() => setExpanded(expanded === entry.id ? null : entry.id)}>候选 {candidates.length}</button>
-                          : !item && <button className="quiet accent" type="button" onClick={() => void retry(entry)}>重试</button>}
-                        <button className="quiet" type="button" onClick={() => setEditing(entry)}>
-                          {item ? "编辑" : "补录"}
-                        </button>
-                      </>}
-                      {!processing && <button className="icon-only quiet" type="button" aria-label={"删除第 " + (index + 1) + " 条"} onClick={() => {
-                        setEntries(current => current.filter(row => row.id !== entry.id));
-                        setExpanded(null);
-                      }}><Trash2 size={16} /></button>}
-                    </div>
-                  </div>
-                  {expanded === entry.id && <ul className="candidates">
-                    {candidates.map(candidate => <li key={candidate.id}>
-                      <div><strong>{candidate.title}</strong><p>{describe(candidate)}</p></div>
-                      <button className="button secondary" type="button" onClick={() => select(entry, candidate)}>选用</button>
-                    </li>)}
-                  </ul>}
-                </li>;
-              })}
-            </ol>}
-            {draft && <div className="review-actions">
-              <button className="button primary" type="submit" form="citation-input-form" disabled={!canSearch}>
-                检索分段
-              </button>
-            </div>}
-          </section>
-
-          <section className="panel export-panel" id="citation-export" aria-labelledby="output-title" tabIndex={-1}>
-            <div className="panel-head">
-              <h2 id="output-title">引文预览</h2>
-              {(output?.text || busy) && <span className="subtle count-label">
-                {busy ? "已处理 " + finished + " / " + entries.length + " 条" : items.length + " 条可导出"}
-              </span>}
-            </div>
-            <div className="output-form">
-              <label className="select-field">
-                <span>引文格式</span>
-                <span className="select-wrap">
-                  <select value={format.id} onChange={event => changeFormat(event.target.value)}>
-                    {formats.map(style => <option key={style.id} value={style.id}>{style.label}</option>)}
-                  </select>
-                  <ChevronDown size={16} aria-hidden="true" />
-                </span>
-              </label>
-              <div className={"output-preview" + (output ? " has-output" : "")} aria-live="polite">
-                {output?.text ? (format.id === "bibtex"
-                  ? <pre className="bib-output">{output.text}</pre>
-                  : <div className="bibliography" dangerouslySetInnerHTML={{ __html: output.html ?? "" }} />)
-                  : <div className="empty-preview">
-                    <strong>{previewMessage}</strong>
-                    {!sourceChanged && items.length > 0 && formatError
-                      ? <button className="quiet accent" type="button" onClick={() => { setFormatError(false); setFormatRetry(value => value + 1); }}>重试加载</button>
-                      : !sourceChanged && !items.length && !busy && needsReview && <span>在文献核对中选择候选文献或补录题录。</span>}
-                  </div>}
-              </div>
-              {output?.text && (busy || unresolved > 0) && <p className="export-status" role="status">
-                当前可导出 {items.length} 条{entries.length > finished ? " · " + (entries.length - finished) + " 条检索中" : ""}{unresolved ? " · " + unresolved + " 条待核对" : ""}
-              </p>}
-              <div className="output-actions">
-                <button className="button secondary" type="button" disabled={!output?.text} onClick={() => void copyOutput()}>
-                  <ButtonIcon><Copy size={16} /></ButtonIcon>复制
-                </button>
-                <button className="button secondary" type="button" disabled={!output?.text}
-                  onClick={async () => {
-                    if (!output?.text) return;
-                    const name = format.id === "bibtex" ? "references.bib" : "references-" + format.id + ".txt";
-                    setNote(await downloadText(output.text, name));
-                  }}>
-                  <ButtonIcon><Download size={16} /></ButtonIcon>下载{format.id === "bibtex" ? " .bib" : " .txt"}
-                </button>
-              </div>
-              <p className="notice" role="status">{note}</p>
-            </div>
-          </section>
-        </div>
-      </main>
-
-      {editing && <EditDialog key={editing.id} entry={editing} onClose={() => setEditing(null)} onSave={item => { select(editing, item); setEditing(null); }} />}
-      {showHelp && <Dialog title="使用说明" onClose={() => setShowHelp(false)}>
-        <div className="help-copy">
-          <p><strong>每行一条</strong>适合混合粘贴标识符、网址和标题。ISBN 和 PMID 可以带前缀。</p>
-          <p><strong>整份列表</strong>会先生成可编辑的拆分预览。确认每条文献的边界后，点击「检索分段」。</p>
-          <p>标题或原始引文可能对应多个版本。请核对作者、年份和来源，或补录缺失字段。</p>
-          <p>检索会向相应的外部文献数据源提交查询。选择 BibTeX 可下载用于 LaTeX 的 <code>.bib</code> 文件。</p>
-        </div>
-      </Dialog>}
-    </>
-  );
-}
-
-function Dialog({ title, children, onClose }: { title: string; children: ReactNode; onClose: () => void }) {
-  const ref = useRef<HTMLDialogElement>(null);
-  useEffect(() => { ref.current?.showModal(); }, []);
-  return <dialog ref={ref} aria-label={title} className="dialog" onCancel={onClose} onClick={event => { if (event.target === event.currentTarget) onClose(); }}>
-    <div className="dialog-content">
-      <div className="dialog-head"><h2>{title}</h2><button className="quiet icon-only" type="button" aria-label="关闭" onClick={onClose}><X size={20} /></button></div>
-      {children}
+  return <Dialog title={batch ? "批量生成引文" : "生成引文"} onClose={onClose} className="citation-dialog">
+    <p className="citation-scope">{batch ? `已选 ${items.length} 条文献` : items[0].title}</p>
+    <div className="citation-format-options">
+      <label className="select-field">
+        <span>引文格式</span>
+        <span className="select-wrap">
+          <select value={format.id} onChange={event => {
+            const next = formats.find(style => style.id === event.target.value);
+            if (!next || next === format) return;
+            onFormatChange(next);
+            setAttempt(value => value + 1);
+            setNotice("");
+          }}>
+            {formats.map(style => <option key={style.id} value={style.id}>{style.label}</option>)}
+          </select>
+          <ChevronDown size={16} aria-hidden="true" />
+        </span>
+      </label>
+      {format.id === "bibtex" && <button type="button" className="button secondary citation-abbreviation"
+        aria-pressed={useAbbreviations} title="使用 ISO 4 期刊缩写"
+        onClick={() => { onAbbreviationChange(!useAbbreviations); setNotice(""); }}>
+        期刊缩写
+      </button>}
     </div>
-  </dialog>;
+    {useAbbreviations && <p className="citation-abbreviation-note">使用 ISO 4 缩写，未匹配时保留原刊名。</p>}
+    <div className={"output-preview" + (output?.text ? " has-output" : "")}>
+      {output?.text ? (output.html
+        ? <div className="bibliography" dangerouslySetInnerHTML={{ __html: output.html }} />
+        : <pre className="bib-output">{output.text}</pre>)
+        : <div className="empty-preview">
+          <strong role="status">{current ? "引文生成失败" : "正在生成引文…"}</strong>
+          {current && <button className="quiet accent" type="button" onClick={() => setAttempt(value => value + 1)}>重试</button>}
+        </div>}
+    </div>
+    <div className="output-actions">
+      <button className="button secondary" type="button" disabled={!output?.text} onClick={async () => {
+        if (!output?.text) return;
+        const name = format.id === "bibtex" ? "references.bib" : "references-" + format.id + ".txt";
+        setNotice(await downloadText(output.text, name));
+      }}>
+        <ButtonIcon><Download size={16} /></ButtonIcon>下载 {format.id === "bibtex" ? ".bib" : ".txt"}
+      </button>
+      <button className="button primary" type="button" disabled={!output?.text} onClick={() => void copyOutput()}>
+        <ButtonIcon><Copy size={16} /></ButtonIcon>复制引文
+      </button>
+    </div>
+    <p className="notice" role="status">{notice}</p>
+  </Dialog>;
 }
 
 function EditDialog({ entry, onSave, onClose }: { entry: Entry; onSave: (item: Reference) => void; onClose: () => void }) {

@@ -42,6 +42,9 @@ export default defineConfig({
   root: directory("./"),
   publicDir: directory("../public"),
   plugins: [react(), localMarkdownAssets()],
+  preview: {
+    proxy: { "/api/lookup": "http://127.0.0.1:3600", "/api/journals": "http://127.0.0.1:3600" },
+  },
   resolve: {
     conditions: ["onnxruntime-web-use-extern-wasm", "module", "browser", "development|production"],
     alias: [
@@ -53,5 +56,6 @@ export default defineConfig({
     outDir: directory("../dist-tauri"),
     emptyOutDir: true,
     target: "chrome109",
+    rolldownOptions: { input: [directory("index.html"), directory("todo-widget.html")] },
   },
 });

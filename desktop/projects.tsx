@@ -1,11 +1,14 @@
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type FormEvent, type ReactNode } from "react";
-import { Archive, ArrowLeft, ArrowUpRight, Check, Columns3, FileText, FolderOpen, LayoutGrid, List, ListChecks, Pencil, Plus, RotateCcw, Search, X } from "lucide-react";
+import { useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type FormEvent, type ReactNode } from "react";
+import { invoke, isTauri } from "@tauri-apps/api/core";
+import { Archive, ArrowLeft, ArrowUpRight, Check, Columns3, FileText, FolderOpen, LayoutGrid, List, ListChecks, PanelTop, Pencil, Plus, RotateCcw, Search, Trash2, X } from "lucide-react";
 import Link from "next/link";
+import { toast } from "sonner";
 import { StudioHeader } from "../components/studio-header";
+import { Toaster } from "../components/ui/sonner";
 import {
   changeProjects, defaultDueTime, displayTaskDue, dueGroups, dueRange, getProjects, groupForTask, isTaskOverdue,
-  normalizeTaskDue, priorities, readProjects, statuses, subscribeProjects,
-  type Change, type DueGroup, type Project, type Status, type Task, type TaskInput, type TaskPriority,
+  normalizeTaskDue, readProjects, subscribeProjects,
+  type Change, type DueGroup, type Project, type Status, type Task, type TaskInput, type TaskOption,
   type TaskList, type TaskListGroup, type TaskPlacement, type Workspace,
 } from "./project-data";
 import { DocumentList, ProjectDocumentEditor } from "./documents";
@@ -13,6 +16,7 @@ import { documentLink } from "./document-data";
 import { readTaskChecklist, TaskChecklist } from "./task-checklist";
 import { readTaskTableOptions, saveTaskTableOptions, taskColumns, TaskTable, type TaskGroup, type TaskTableOptions } from "./task-table";
 import { defaultTaskGroupName, defaultTaskPlacement, TaskListDialog, TaskPlacementFields } from "./task-lists";
+import { TaskOptionItems, taskOptionsFor, taskOptionStyle } from "./task-options";
 import "./projects.css";
 
 type Editor = { kind: "project"; project?: Project } | {
@@ -45,8 +49,12 @@ function errorMessage(error: unknown) {
   return typeof error === "string" ? error : "项目数据暂时不可用，请重试。";
 }
 
-function optionList(labels: Record<string, string>) {
-  return Object.entries(labels).map(([value, title]) => <option value={value} key={value}>{title}</option>);
+function showTaskSaveError(error: unknown, toasterId?: string) {
+  toast.error("待办保存失败。", {
+    description: typeof error === "string" ? error : "请稍后重试。",
+    duration: 5000,
+    toasterId,
+  });
 }
 
 const timestampFormat = new Intl.DateTimeFormat("zh-CN", { dateStyle: "medium", timeStyle: "short", hourCycle: "h23" });
@@ -58,25 +66,33 @@ function TaskTimestamp({ label, value }: { label: string; value: string }) {
 
 const dockedTaskView = "(min-width: 960px)";
 
-function EditDialog({ form, close, save, docked = false, cancel = close, onChange, catalog, taskDefaultDueTime = defaultDueTime }: {
+function EditDialog({ form, close, save, removeTask, docked = false, cancel = close, onChange, catalog, taskDefaultDueTime = defaultDueTime }: {
   form: Editor;
   close: () => void;
   cancel?: () => void;
   save: (change: Change) => Promise<void>;
+  removeTask?: (task: Task, toasterId?: string) => Promise<void>;
   docked?: boolean;
   onChange?: () => void;
-  catalog?: Pick<Workspace, "taskLists" | "taskGroups">;
+  catalog?: Workspace;
   taskDefaultDueTime?: string;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const taskName = useRef<HTMLInputElement>(null);
+  const toastId = useId();
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const task = form.kind === "task" ? form.task ?? blankTask : undefined;
+  const statusOptions = taskOptionsFor(catalog, "status");
+  const priorityOptions = taskOptionsFor(catalog, "priority");
+  const [taskStatus, setTaskStatus] = useState(task?.status ?? "todo");
+  const [taskPriority, setTaskPriority] = useState(task?.priority ?? "normal");
+  const statusOption = statusOptions.find(option => option.id === taskStatus) ?? statusOptions.find(option => option.id === "inProgress");
+  const priorityOption = priorityOptions.find(option => option.id === taskPriority) ?? priorityOptions.find(option => option.id === "normal");
   const [dueDate, setDueDate] = useState(() => form.kind === "task" && !form.task
     ? dueRange(new Date()).today : task?.due?.slice(0, 10) ?? "");
   const project = form.kind === "project" ? form.project : undefined;
-  const label = form.kind === "project" ? (project ? "编辑项目" : "新建项目") : (form.task ? "任务详情" : "新建任务");
+  const label = form.kind === "project" ? (project ? "编辑项目" : "新建项目") : (form.task ? "待办详情" : "新建待办");
   const focusTaskName = form.kind === "task" && !form.task;
 
   useEffect(() => {
@@ -112,11 +128,11 @@ function EditDialog({ form, close, save, docked = false, cancel = close, onChang
         : { type: "createProject", name, description };
     } else {
       const title = field("name");
-      if (!title) return setError("请输入任务标题。");
+      if (!title) return setError("请输入待办标题。");
       const date = field("due");
       const input: TaskInput = {
         title, description, due: date ? `${date}T${field("dueTime") || taskDefaultDueTime}` : null,
-        status: field("status") as Status, priority: field("priority") as TaskPriority,
+        status: field("status"), priority: field("priority"),
         checklist: readTaskChecklist(fields),
       };
       const destination = fields.has("taskList") ? { listId: field("taskList") || null, groupId: field("taskGroup") || null }
@@ -132,7 +148,8 @@ function EditDialog({ form, close, save, docked = false, cancel = close, onChang
       await save(change);
       close();
     } catch (problem) {
-      setError(errorMessage(problem));
+      if (form.kind === "task") showTaskSaveError(problem, toastId);
+      else setError(errorMessage(problem));
       setSaving(false);
     }
   }
@@ -152,7 +169,7 @@ function EditDialog({ form, close, save, docked = false, cancel = close, onChang
     </header>
     <form onInput={onChange} onSubmit={event => void submit(event)}>
       <fieldset disabled={saving}>
-        <label>{task ? "任务标题" : "项目名称"}
+        <label>{task ? "待办标题" : "项目名称"}
           <input ref={taskName} name="name" defaultValue={task?.title || (form.kind === "task" && form.origin ? Array.from(form.origin.excerpt.split("\n")[0]).slice(0, 110).join("") : project?.name ?? "")} required
             maxLength={task ? 160 : 100} />
         </label>
@@ -162,15 +179,17 @@ function EditDialog({ form, close, save, docked = false, cancel = close, onChang
         {form.kind === "task" && catalog && catalog.taskLists.length > 0 && <TaskPlacementFields lists={catalog.taskLists}
           groups={catalog.taskGroups} initial={form.task ?? form.placement ?? defaultTaskPlacement} />}
         {task && <div className="research-edit-fields">
-          <label>状态<select name="status" defaultValue={task.status}>{optionList(statuses)}</select></label>
-          <label>优先级<select name="priority" defaultValue={task.priority}>{optionList(priorities)}</select></label>
+          <label>状态<select name="status" className="task-option" style={taskOptionStyle(statusOption)} value={statusOption?.id ?? "todo"}
+            onChange={event => setTaskStatus(event.target.value)}><TaskOptionItems options={statusOptions} /></select></label>
+          <label>优先级<select name="priority" className="task-option" style={taskOptionStyle(priorityOption)} value={priorityOption?.id ?? "normal"}
+            onChange={event => setTaskPriority(event.target.value)}><TaskOptionItems options={priorityOptions} /></select></label>
           <div className="research-deadline-fields">
             <label>截止日期<input name="due" type="date" value={dueDate} max="9999-12-31" onInput={event => setDueDate(event.currentTarget.value)} /></label>
             <label>截止时间<input name="dueTime" type="time" step="60" disabled={!dueDate}
               defaultValue={task.due ? normalizeTaskDue(task.due).slice(11) : taskDefaultDueTime} /></label>
           </div>
         </div>}
-        <label>{task ? "任务说明" : "描述"}<textarea name="description" rows={task ? 3 : 4} maxLength={4000}
+        <label>{task ? "待办说明" : "描述"}<textarea name="description" rows={task ? 3 : 4} maxLength={4000}
           defaultValue={task?.description ?? project?.description ?? ""} /></label>
         {form.kind === "task" && <TaskChecklist initial={form.task?.checklist} onChange={onChange} />}
         {form.kind === "task" && (form.origin?.excerpt || form.task?.excerpt) &&
@@ -184,16 +203,25 @@ function EditDialog({ form, close, save, docked = false, cancel = close, onChang
       </dl>}
       {error && <p role="alert" className="research-error">{error}</p>}
       <footer className="research-actions">
+        {form.kind === "task" && form.task && removeTask && <button type="button" className="quiet task-delete task-detail-delete" disabled={saving}
+          onClick={async () => {
+            if (!form.task) return;
+            setSaving(true);
+            try { await removeTask(form.task, toastId); }
+            finally { setSaving(false); }
+          }}><Trash2 size={15} aria-hidden="true" /> 删除待办</button>}
         <button type="button" className="button secondary" onClick={cancel} disabled={saving}>取消</button>
-        <button type="submit" className="button primary" disabled={saving}>{saving ? "保存中…" : "保存"}</button>
+        <button type="submit" className="button primary" disabled={saving || (form.kind === "task" && !catalog)}>{saving ? "保存中…" : "保存"}</button>
       </footer>
     </form>
+    {form.kind === "task" && <Toaster id={toastId} />}
   </dialog>;
 }
 
-function TaskRow({ task, project, disabled, now, showProject, setStatus, edit }: {
+function TaskRow({ task, project, disabled, now, showProject, statusOptions, priority, setStatus, edit, remove }: {
   task: Task; project?: Project; disabled: boolean; now: string; showProject: boolean;
-  setStatus: (status: Status) => void; edit: () => void;
+  statusOptions: TaskOption[]; priority?: TaskOption;
+  setStatus: (status: Status) => void; edit: () => void; remove: () => void;
 }) {
   const done = task.status === "done";
   const completedSteps = task.checklist.filter(step => step.done).length;
@@ -223,28 +251,29 @@ function TaskRow({ task, project, disabled, now, showProject, setStatus, edit }:
       </div>}
     </div>
     <div className="research-task-meta">
-      {task.priority !== "normal" && <span className="task-priority" data-tone={task.priority}>
-        {priorities[task.priority]}优先级
-      </span>}
+      {priority && <span className="task-priority task-option" style={taskOptionStyle(priority)}>{priority.name}</span>}
       {task.due && <time dateTime={normalizeTaskDue(task.due)} data-overdue={isTaskOverdue(task, now)}>{displayTaskDue(task.due)}</time>}
-      <select className="task-status" data-tone={task.status} aria-label={task.title + " 的状态"} value={task.status} disabled={disabled || project?.archived}
-        onChange={event => setStatus(event.target.value as Status)}>
-        {optionList(statuses)}
+      <select className="task-status task-option" style={taskOptionStyle(statusOptions.find(option => option.id === task.status))}
+        aria-label={task.title + " 的状态"} value={task.status} disabled={disabled || project?.archived}
+        onChange={event => setStatus(event.target.value)}>
+        <TaskOptionItems options={statusOptions} />
       </select>
+      <button type="button" className="quiet icon-only task-delete" disabled={disabled}
+        aria-label={`删除 ${task.title}`} title="删除待办" onClick={remove}><Trash2 size={15} aria-hidden="true" /></button>
     </div>
   </li>;
 }
 
 const taskBatchSize = 60;
 
-function TaskSection({ title, tasks, renderTask, empty, tone }: {
+function TaskSection({ title, tasks, renderTask, empty, option }: {
   title: string; tasks: Task[]; renderTask: (task: Task) => ReactNode; empty: string;
-  tone?: string;
+  option?: TaskOption;
 }) {
   const [limit, setLimit] = useState(taskBatchSize);
   const remaining = tasks.length - limit;
   return <section className="research-panel research-task-section" aria-label={title}>
-    <h2 data-tone={tone}>{title}{tasks.length > 0 && <span>{tasks.length}</span>}</h2>
+    <h2 style={taskOptionStyle(option)}>{title}{tasks.length > 0 && <span>{tasks.length}</span>}</h2>
     {tasks.length ? <ul className="research-list">{tasks.slice(0, limit).map(renderTask)}</ul>
       : <p className="research-empty">{empty}</p>}
     {remaining > 0 && <div className="research-list-more">
@@ -256,9 +285,10 @@ function TaskSection({ title, tasks, renderTask, empty, tone }: {
 }
 
 function TaskWorkspace({ tasks, projectsById, projects, lists, listGroups, dates, working, newTask, createCollection, renameList, renameTaskGroup,
-  renderTask, selected, openTask, updateStatus, setStep, addStep }: {
+  renderTask, selected, openTask, removeTask, updateStatus, setStep, addStep, statusOptions, priorityOptions }: {
   tasks: Task[]; projectsById: Map<string, Project>; projects: Project[]; dates: ReturnType<typeof dueRange>;
   lists: TaskList[]; listGroups: TaskListGroup[];
+  statusOptions: TaskOption[]; priorityOptions: TaskOption[];
   working: boolean;
   newTask: (placement: TaskPlacement) => void;
   createCollection: (name: string, listId?: string) => Promise<string | undefined>;
@@ -267,6 +297,7 @@ function TaskWorkspace({ tasks, projectsById, projects, lists, listGroups, dates
   renderTask: (task: Task) => ReactNode;
   selected?: string;
   openTask: (task: Task) => void;
+  removeTask: (task: Task) => void;
   updateStatus: (task: Task, status: Status) => void;
   setStep: (task: Task, index: number) => void;
   addStep: (task: Task, text: string) => Promise<void>;
@@ -278,8 +309,10 @@ function TaskWorkspace({ tasks, projectsById, projects, lists, listGroups, dates
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState<DueGroup | "all">("all");
   const [view, setView] = useState<"list" | "board">("list");
-  const [status, setStatus] = useState<Status | "all">("all");
-  const [priority, setPriority] = useState<TaskPriority | "all">("all");
+  const [statusFilter, setStatus] = useState("all");
+  const [priorityFilter, setPriority] = useState("all");
+  const status = statusOptions.some(option => option.id === statusFilter) ? statusFilter : "all";
+  const priority = priorityOptions.some(option => option.id === priorityFilter) ? priorityFilter : "all";
   const [tableOptions, setTableOptions] = useState(readTaskTableOptions);
   const { sort, columns, widths } = tableOptions;
   useEffect(() => { saveTaskTableOptions(tableOptions); }, [tableOptions]);
@@ -326,9 +359,9 @@ function TaskWorkspace({ tasks, projectsById, projects, lists, listGroups, dates
         }
       }
     } else {
-      const labels: ReadonlyArray<readonly [string, string]> = groupBy === "due" ? dueGroups : groupBy === "status" ? Object.entries(statuses) :
+      const labels: ReadonlyArray<readonly [string, string]> = groupBy === "due" ? dueGroups : groupBy === "status" ? statusOptions.map(option => [option.id, option.name] as const) :
         groupBy === "list" ? lists.map(list => [list.id, list.name] as const) :
-        groupBy === "source" ? [["independent", "独立任务"], ...projects.map(project => [project.id, project.name] as const)] : [["all", "全部任务"]];
+        groupBy === "source" ? [["independent", "独立待办"], ...projects.map(project => [project.id, project.name] as const)] : [["all", "全部待办"]];
       for (const [id, title] of labels) groups.set(id, { id, title, name: groupBy === "list" ? title : undefined, tasks: [] });
     }
     for (const task of grouped.matching) {
@@ -338,15 +371,16 @@ function TaskWorkspace({ tasks, projectsById, projects, lists, listGroups, dates
         groupBy === "custom" ? task.groupId ?? listId + ":default" : "all";
       groups.get(key)?.tasks.push(task);
     }
-    const priorityRank = { high: 0, normal: 1, low: 2 };
+    const priorityRank = new Map(priorityOptions.map((option, rank) => [option.id, rank]));
     const populated = Array.from(groups.values()).filter(group => group.tasks.length > 0 ||
       (group.placement && (activeList || group.placement.groupId !== null)));
     for (const group of populated) {
       if (sort === "created") group.tasks.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
-      if (sort === "priority") group.tasks.sort((a, b) => priorityRank[a.priority] - priorityRank[b.priority]);
+      if (sort === "priority") group.tasks.sort((a, b) =>
+        (priorityRank.get(a.priority) ?? priorityOptions.length) - (priorityRank.get(b.priority) ?? priorityOptions.length));
     }
     return populated;
-  }, [groupBy, grouped.matching, projects, dates, sort, activeList, listGroups, lists, defaultListId]);
+  }, [groupBy, grouped.matching, projects, dates, sort, activeList, listGroups, lists, defaultListId, statusOptions, priorityOptions]);
 
   const placement = { listId: activeList?.id ?? defaultListId ?? null, groupId: null };
   const groupCreationListId = activeList?.id ?? defaultListId;
@@ -358,8 +392,8 @@ function TaskWorkspace({ tasks, projectsById, projects, lists, listGroups, dates
   return <>
     <div className="task-controls">
       <div className="task-list-strip">
-        <div className="task-list-tabs" role="group" aria-label="任务清单">
-          <button type="button" aria-pressed={listSelection === "all"} onClick={() => selectList("all")}>全部任务</button>
+        <div className="task-list-tabs" role="group" aria-label="待办清单">
+          <button type="button" aria-pressed={listSelection === "all"} onClick={() => selectList("all")}>全部待办</button>
           {lists.map(list => <button type="button" key={list.id} aria-pressed={listSelection === list.id}
             onClick={() => selectList(list.id)}>{list.name}</button>)}
           <button type="button" disabled={working} onClick={() => setCollectionAction("list")}>
@@ -371,7 +405,7 @@ function TaskWorkspace({ tasks, projectsById, projects, lists, listGroups, dates
         </div>
         <button className="button primary research-full-add" type="button" disabled={working}
           onClick={() => { newTask(placement); if (projectId) setScope("all"); }}>
-          <Plus size={16} aria-hidden="true" /> 新建任务
+          <Plus size={16} aria-hidden="true" /> 新建待办
         </button>
       </div>
       <div className="task-date-filters" role="group" aria-label="按截止日期筛选">
@@ -384,19 +418,19 @@ function TaskWorkspace({ tasks, projectsById, projects, lists, listGroups, dates
       </div>
       <div className="research-workspace-tools">
         <label className="research-search"><Search size={16} aria-hidden="true" />
-          <input type="search" aria-label="搜索任务" placeholder="搜索任务" value={query} onChange={event => setQuery(event.target.value)} />
+          <input type="search" aria-label="搜索待办" placeholder="搜索待办" value={query} onChange={event => setQuery(event.target.value)} />
         </label>
         <select className="research-scope" aria-label="任务来源" value={scope} onChange={event => setScope(event.target.value)}>
           <option value="all">全部来源</option>
-          <option value="independent">独立任务</option>
+          <option value="independent">独立待办</option>
           {projects.map(project => <option key={project.id} value={project.id}>{project.name}</option>)}
         </select>
-        <select className="research-scope" aria-label="任务状态" value={status} onChange={event => setStatus(event.target.value as Status | "all")}>
-          <option value="all">全部状态</option>{optionList(statuses)}
+        <select className="research-scope" aria-label="任务状态" value={status} onChange={event => setStatus(event.target.value)}>
+          <option value="all">全部状态</option><TaskOptionItems options={statusOptions} />
         </select>
         <select className="research-scope" aria-label="任务优先级" value={priority}
-          onChange={event => setPriority(event.target.value as TaskPriority | "all")}>
-          <option value="all">全部优先级</option>{optionList(priorities)}
+          onChange={event => setPriority(event.target.value)}>
+          <option value="all">全部优先级</option><TaskOptionItems options={priorityOptions} />
         </select>
         <div className="research-view-switch" role="group" aria-label="任务视图">
           <button type="button" aria-pressed={view === "list"} onClick={() => setView("list")}><List size={16} /> 列表</button>
@@ -405,8 +439,8 @@ function TaskWorkspace({ tasks, projectsById, projects, lists, listGroups, dates
       </div>
     </div>
     {view === "board" ? <div className="research-board" aria-label="任务看板">
-      {Object.entries(statuses).map(([id, title]) => <TaskSection key={id} title={title} tone={id}
-        tasks={grouped.matching.filter(task => task.status === id)} renderTask={renderTask} empty="暂无任务。" />)}
+      {statusOptions.map(option => <TaskSection key={option.id} title={option.name} option={option}
+        tasks={grouped.matching.filter(task => task.status === option.id)} renderTask={renderTask} empty="暂无任务。" />)}
     </div> : <div className="task-list-panel">
       <div className="task-table-options" role="group" aria-label="列表显示设置">
         <label>分组<select aria-label="列表分组" value={groupBy} onChange={event => {
@@ -434,19 +468,20 @@ function TaskWorkspace({ tasks, projectsById, projects, lists, listGroups, dates
         </button>}
       </div>
       {tableGroups.length > 0 ? <TaskTable key={listSelection} groups={tableGroups} columns={columns} now={dates.now} projects={projectsById}
+        statusOptions={statusOptions} priorityOptions={priorityOptions} groupedByStatus={groupBy === "status"}
         widths={widths} onResize={next => setTableOptions(current => ({
           ...current, widths: { ...current.widths, ...next },
         }))}
         listNames={listNames} defaultListId={defaultListId} selected={selected} working={working} openTask={openTask} setStatus={updateStatus}
-        setStep={setStep} addStep={addStep}
+        setStep={setStep} addStep={addStep} removeTask={removeTask}
         renameGroup={(group, name) => group.placement?.listId
           ? renameTaskGroup(group.placement.listId, group.placement.groupId, name) : renameList(group.id, name)}
-        groupFooter={group => <button className="task-group-add" type="button" disabled={working} aria-label={`在${group.title}新建任务`}
+        groupFooter={group => <button className="task-group-add" type="button" disabled={working} aria-label={`在${group.title}新建待办`}
           onClick={() => { newTask(group.placement ?? defaultTaskPlacement); if (projectId) setScope("all"); }}>
-          <Plus size={15} aria-hidden="true" /> 新建任务
+          <Plus size={15} aria-hidden="true" /> 新建待办
         </button>} /> :
         <p className="research-empty">{query.trim() || scope !== "all" || status !== "all" || priority !== "all" || filter !== "all"
-          ? "没有匹配的任务。" : "暂无任务。可直接添加独立任务，或在新建时选择所属项目。"}</p>}
+          ? "没有匹配的待办。" : "暂无待办。"} </p>}
     </div>}
     {collectionAction && <TaskListDialog
       group={collectionAction === "group" && groupCreationListId ? { lists, listId: groupCreationListId } : undefined}
@@ -507,6 +542,8 @@ export function ResearchProjects({ projectId, allTasks, documents, documentId, p
   taskDefaultDueTime?: string;
 }) {
   const { workspace: data, projectsById, tasksByProject } = useSyncExternalStore(subscribeProjects, getWorkspaceIndex);
+  const statusOptions = useMemo(() => taskOptionsFor(data, "status"), [data]);
+  const priorityOptions = useMemo(() => taskOptionsFor(data, "priority"), [data]);
   const [problem, setProblem] = useState("");
   const [notice, setNotice] = useState("");
   const [refresh, setRefresh] = useState(0);
@@ -514,14 +551,14 @@ export function ResearchProjects({ projectId, allTasks, documents, documentId, p
   const locked = useRef(false);
   const dirtyTask = useRef(false);
   const [editor, setEditor] = useState<Editor>();
+  const [showDeleted, setShowDeleted] = useState(false);
   const [dates, setDates] = useState(() => dueRange(new Date()));
 
   useEffect(() => {
-    if (documentId) return;
     let current = true;
     void readProjects().catch(error => { if (current) setProblem(errorMessage(error)); });
     return () => { current = false; };
-  }, [documentId, refresh]);
+  }, [refresh]);
 
   useEffect(() => {
     if (documentId || documents) return;
@@ -567,7 +604,11 @@ export function ResearchProjects({ projectId, allTasks, documents, documentId, p
     setNotice("");
     try {
       await changeProjects(change);
-      setNotice(change.type === "archiveProject" ? (change.archived ? "项目已归档。" : "项目已恢复。") : "已保存。");
+      if (change.type === "createTask" || change.type === "editTask" || change.type === "setTaskStatus") {
+        toast.success("待办已保存。");
+      } else if (change.type === "archiveProject") {
+        setNotice(change.archived ? "项目已归档。" : "项目已恢复。");
+      }
     } finally {
       locked.current = false;
       setWorking(false);
@@ -589,13 +630,35 @@ export function ResearchProjects({ projectId, allTasks, documents, documentId, p
     setEditor(undefined);
   }
 
+  async function restoreTask(id: string) {
+    try {
+      await save({ type: "setTaskDeleted", id, deleted: false });
+      toast.success("已恢复待办。");
+    } catch (error) {
+      toast.error("无法恢复待办。", { description: errorMessage(error), duration: 5000 });
+    }
+  }
+
+  async function removeTask(task: Task, toasterId?: string) {
+    const isEditing = editor?.kind === "task" && editor.task?.id === task.id;
+    if (isEditing && dirtyTask.current && !window.confirm("删除此待办并放弃未保存的更改？")) return;
+    try {
+      await save({ type: "setTaskDeleted", id: task.id, deleted: true });
+      if (isEditing) closeDetail();
+      toast.success("待办已移到最近删除。", { duration: 6500,
+        action: { label: "撤销", onClick: () => void restoreTask(task.id) } });
+    } catch (error) {
+      toast.error("无法删除待办。", { description: errorMessage(error), duration: 5000, toasterId });
+    }
+  }
+
   function openTask(task: Task, groupProject?: Project) {
     if (task.id === selected) return;
     openEditor({ kind: "task", projectId: task.projectId, projectName: groupProject?.name, task });
   }
 
   function setTaskStatus(task: Task, status: Status) {
-    perform({ type: "setTaskStatus", id: task.id, status });
+    void save({ type: "setTaskStatus", id: task.id, status }).catch(showTaskSaveError);
   }
 
   function saveChecklist(task: Task, checklist: Task["checklist"]) {
@@ -605,7 +668,7 @@ export function ResearchProjects({ projectId, allTasks, documents, documentId, p
 
   function setStep(task: Task, index: number) {
     const checklist = task.checklist.map((step, position) => position === index ? { ...step, done: !step.done } : step);
-    void saveChecklist(task, checklist).catch(error => setProblem(errorMessage(error)));
+    void saveChecklist(task, checklist).catch(showTaskSaveError);
   }
 
   function addStep(task: Task, text: string) {
@@ -623,8 +686,9 @@ export function ResearchProjects({ projectId, allTasks, documents, documentId, p
 
   function taskRow(task: Task, groupProject?: Project, showProject = false) {
     return <TaskRow key={task.id} task={task} project={groupProject} showProject={showProject}
+      statusOptions={statusOptions} priority={priorityOptions.find(option => option.id === task.priority)}
       disabled={working || task.id === selected} now={dates.now}
-      setStatus={status => setTaskStatus(task, status)} edit={() => openTask(task, groupProject)} />;
+      setStatus={status => setTaskStatus(task, status)} edit={() => openTask(task, groupProject)} remove={() => void removeTask(task)} />;
   }
 
   if (projectId && documentId) return <>
@@ -632,13 +696,15 @@ export function ResearchProjects({ projectId, allTasks, documents, documentId, p
     <main className="frame main research-main">
       <ProjectDocumentEditor projectId={projectId} documentId={documentId} onSelection={excerpt =>
         setEditor({ kind: "task", projectId, origin: { id: documentId, excerpt: Array.from(excerpt).slice(0, 4000).join("") } })} />
+      {problem && <p className="research-error" role="alert">{problem} <button type="button" className="quiet"
+        onClick={() => { setProblem(""); setRefresh(count => count + 1); }}>重试</button></p>}
       {notice && <p className="research-notice" role="status">{notice}</p>}
-      {editor && <EditDialog form={editor} catalog={data} close={() => setEditor(undefined)} save={save} />}
+      {editor && <EditDialog form={editor} catalog={data} close={() => setEditor(undefined)} save={save} removeTask={removeTask} />}
     </main>
   </>;
 
   const upcoming = projectTasks.filter(task => task.status !== "done" && task.due && task.due.slice(0, 10) <= dates.weekEnds).slice(0, 5);
-  const title = allTasks ? "任务" : project?.name ?? (projectId ? "项目详情" : "科研项目");
+  const title = allTasks ? "待办" : project?.name ?? (projectId ? "项目详情" : "科研项目");
 
   return <>
     <StudioHeader active={allTasks ? "tasks" : "projects"} />
@@ -649,6 +715,14 @@ export function ResearchProjects({ projectId, allTasks, documents, documentId, p
           <h1>{title}</h1>
           {project?.description && <p className="research-description">{project.description}</p>}
         </div>
+        {allTasks && <div className="research-actions">
+          <button type="button" className="button secondary" aria-expanded={showDeleted} aria-controls="task-trash"
+            onClick={() => setShowDeleted(value => !value)}><Trash2 size={16} aria-hidden="true" /> 最近删除</button>
+          {isTauri() && <button type="button" className="button secondary"
+            onClick={() => void invoke("open_todo_widget").catch(() => toast.error("无法打开待办桌面组件。", { duration: 5000 }))}>
+            <PanelTop size={16} aria-hidden="true" /> 桌面组件
+          </button>}
+        </div>}
         {data && !allTasks && !projectId && <button type="button" className="button primary" disabled={working}
           onClick={() => setEditor({ kind: "project" })}><Plus size={17} /> 新建项目</button>}
         {project && <div className="research-actions">
@@ -669,18 +743,27 @@ export function ResearchProjects({ projectId, allTasks, documents, documentId, p
       {notice && <p className="research-notice" role="status">{notice}</p>}
       {!data && !problem && <p className="research-empty" role="status">正在读取项目…</p>}
 
+      {data && allTasks && showDeleted && <section id="task-trash" className="research-panel task-trash" aria-label="最近删除">
+        <h2>最近删除</h2>
+        {data.deletedTasks?.length ? <ul>{data.deletedTasks.map(task => <li key={task.id}>
+          <span>{task.title}</span>
+          <button className="quiet accent" type="button" disabled={working} aria-label={`恢复 ${task.title}`}
+            onClick={() => void restoreTask(task.id)}><RotateCcw size={14} aria-hidden="true" /> 恢复</button>
+        </li>)}</ul> : <p>没有已删除的待办。</p>}
+      </section>}
       {data && allTasks && <div className="task-workspace-layout">
         <div className="task-workspace-list">
           <TaskWorkspace tasks={data.tasks} projects={activeProjects} projectsById={projectsById} lists={data.taskLists} listGroups={data.taskGroups}
+            statusOptions={statusOptions} priorityOptions={priorityOptions}
             dates={dates} working={working} selected={selected}
             newTask={placement => openEditor({ kind: "task", projectId: null, placement })}
             createCollection={createCollection} renameList={(id, name) => save({ type: "renameTaskList", id, name })}
             renameTaskGroup={(listId, groupId, name) => save({ type: "renameTaskGroup", listId, groupId, name })}
             renderTask={task => taskRow(task, task.projectId ? projectsById.get(task.projectId) : undefined, true)}
             openTask={task => openTask(task, task.projectId ? projectsById.get(task.projectId) : undefined)}
-            updateStatus={setTaskStatus} setStep={setStep} addStep={addStep} />
+            updateStatus={setTaskStatus} setStep={setStep} addStep={addStep} removeTask={task => void removeTask(task)} />
         </div>
-        {dockedEditor && <EditDialog key={selected} form={dockedEditor} catalog={data} docked
+        {dockedEditor && <EditDialog key={selected} form={dockedEditor} catalog={data} docked removeTask={removeTask}
           onChange={() => { dirtyTask.current = true; }}
           close={() => { if (!dirtyTask.current || window.confirm("放弃当前任务的未保存更改？")) closeDetail(); }}
           cancel={closeDetail} save={async change => { await save(change); dirtyTask.current = false; }} />}
@@ -698,8 +781,8 @@ export function ResearchProjects({ projectId, allTasks, documents, documentId, p
         </div>
         {documents ? <DocumentList projectId={project.id} archived={project.archived} /> : !projectTasksView ? <>
           <dl className="research-counts" aria-label="项目任务进度">
-            {Object.entries(statuses).map(([id, label]) =>
-              <div key={id}><dt>{label}</dt><dd>{projectTasks.filter(task => task.status === id).length}</dd></div>)}
+            {statusOptions.map(option =>
+              <div key={option.id}><dt>{option.name}</dt><dd>{projectTasks.filter(task => task.status === option.id).length}</dd></div>)}
           </dl>
           <div className="research-overview">
             <section className="research-panel research-task-section" aria-label="近期截止">
@@ -710,12 +793,12 @@ export function ResearchProjects({ projectId, allTasks, documents, documentId, p
             <DocumentList projectId={project.id} archived={project.archived} recent />
           </div>
         </> : <div className="research-sections">
-          {Object.entries(statuses).map(([id, label]) => <TaskSection key={id} title={label} empty="暂无任务。"
-            tasks={projectTasks.filter(task => task.status === id)} renderTask={task => taskRow(task, project)} />)}
+          {statusOptions.map(option => <TaskSection key={option.id} title={option.name} empty="暂无任务。"
+            tasks={projectTasks.filter(task => task.status === option.id)} renderTask={task => taskRow(task, project)} />)}
         </div>}
       </>}
       {editor && !dockedEditor && <EditDialog form={editor} catalog={data} taskDefaultDueTime={taskDefaultDueTime}
-        close={() => setEditor(undefined)} save={save} />}
+        close={() => setEditor(undefined)} save={save} removeTask={removeTask} />}
     </main>
   </>;
 }

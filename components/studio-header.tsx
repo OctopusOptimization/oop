@@ -1,16 +1,17 @@
 import Image from "next/image";
 import Link from "next/link";
 import { BookOpen, FileText, ListTodo, Sigma, Table2 } from "lucide-react";
+import { WebSettings } from "./journal-settings";
 
 const tools = [
-  { id: "citations", href: "/", label: "引文生成", icon: FileText },
+  { id: "citations", href: "/", label: "文献检索", icon: FileText },
   { id: "journals", href: "/journals", label: "期刊检索", icon: BookOpen },
   { id: "latex", href: "/latex", label: "LaTeX 公式", icon: Sigma },
   { id: "tables", href: "/tables", label: "LaTeX 表格", icon: Table2 },
 ] as const;
 
 export const desktopTools = [
-  { id: "tasks", href: "/tasks", label: "任务", icon: ListTodo },
+  { id: "tasks", href: "/tasks", label: "待办", icon: ListTodo },
   ...tools,
 ] as const;
 
@@ -33,6 +34,7 @@ export function StudioHeader({ active }: {
             </Link>
           ))}
         </nav>
+        <WebSettings />
       </div>
     </header>
   );

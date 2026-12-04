@@ -1,10 +1,12 @@
-import { invoke } from "@tauri-apps/api/core";
+import { invoke, isTauri } from "@tauri-apps/api/core";
+import { getCurrentWindow } from "@tauri-apps/api/window";
+import { useEffect } from "react";
 
 export type Project = { id: string; name: string; description: string; archived: boolean };
-export const statuses = { todo: "待办", inProgress: "进行中", done: "已完成" } as const;
-export const priorities = { low: "低", normal: "普通", high: "高" } as const;
-export type Status = keyof typeof statuses;
-export type TaskPriority = keyof typeof priorities;
+export type Status = string;
+export type TaskPriority = string;
+export type TaskField = "status" | "priority";
+export type TaskOption = { id: string; field: TaskField; name: string; color: string; builtin: boolean };
 export type TaskStep = { text: string; done: boolean };
 export type TaskList = { id: string; name: string; isDefault: boolean; defaultGroupName?: string | null };
 export type TaskListGroup = { id: string; listId: string; name: string };
@@ -21,7 +23,8 @@ export type Task = TaskInput & TaskPlacement & {
   id: string; projectId: string | null; documentId: string | null; excerpt: string;
   checklist: TaskStep[]; createdAt: string; updatedAt: string;
 };
-export type Workspace = { projects: Project[]; tasks: Task[]; taskLists: TaskList[]; taskGroups: TaskListGroup[] };
+export type Workspace = { projects: Project[]; tasks: Task[]; taskLists: TaskList[]; taskGroups: TaskListGroup[];
+  deletedTasks?: Pick<Task, "id" | "title">[]; taskOptions: TaskOption[] };
 
 export type Change =
   | { type: "createProject"; name: string; description: string }
@@ -30,6 +33,9 @@ export type Change =
   | { type: "createTask"; projectId: string | null; task: TaskInput; documentId?: string; excerpt?: string; placement?: TaskPlacement }
   | { type: "editTask"; id: string; task: TaskInput; assignment?: { projectId: string | null }; placement?: TaskPlacement }
   | { type: "setTaskStatus"; id: string; status: Status }
+  | { type: "setTaskDeleted"; id: string; deleted: boolean }
+  | { type: "saveTaskOption"; field: TaskField; id?: string; name: string; color: string }
+  | { type: "deleteTaskOption"; field: TaskField; id: string }
   | { type: "createTaskList"; name: string }
   | { type: "renameTaskList"; id: string; name: string }
   | { type: "createTaskGroup"; listId: string; name: string }
@@ -59,10 +65,43 @@ export function readProjects(): Promise<Workspace> {
   return reading;
 }
 
-export function changeProjects(change: Change): Promise<Workspace> {
+export function refreshProjects(): Promise<Workspace> {
   const previous = changing ?? reading;
-  const operation = Promise.resolve(previous).catch(() => {}).then(() =>
-    invoke<Workspace>("change_projects", { change })).then(publishWorkspace).finally(() => {
+  if (previous) return previous.then(refreshProjects, refreshProjects);
+  reading = invoke<Workspace>("read_projects").then(publishWorkspace).finally(() => { reading = undefined; });
+  return reading;
+}
+
+export function useProjectUpdates() {
+  useEffect(() => {
+    if (!isTauri()) return;
+    const listener = getCurrentWindow().listen("oop:tasks-changed", () => {
+      void refreshProjects().catch(console.error);
+    });
+    void listener.catch(console.error);
+    return () => { void listener.then(unlisten => unlisten(), () => {}); };
+  }, []);
+}
+
+export function changeProjects(change: Change): Promise<Workspace> {
+  return updateProjects(() => invoke<Workspace>("change_projects", { change }));
+}
+
+type WidgetTodoEdit = { kind: "capture"; title: string; due?: string }
+  | { kind: "rename"; id: string; title: string }
+  | { kind: "setCompleted"; id: string; completed: boolean }
+  | { kind: "setDeleted"; id: string; deleted: boolean }
+  | { kind: "setDue"; id: string; due: string | null }
+  | { kind: "setStatus"; id: string; status: Status }
+  | { kind: "setPriority"; id: string; priority: TaskPriority };
+
+export function editWidgetTodo(edit: WidgetTodoEdit): Promise<Workspace> {
+  return updateProjects(() => invoke<Workspace>("edit_widget_todo", { edit }));
+}
+
+function updateProjects(write: () => Promise<Workspace>): Promise<Workspace> {
+  const previous = changing ?? reading;
+  const operation = Promise.resolve(previous).catch(() => {}).then(write).then(publishWorkspace).finally(() => {
     if (changing === operation) changing = undefined;
   });
   changing = operation;

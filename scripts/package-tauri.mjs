@@ -1,21 +1,24 @@
 import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
-import { cp, mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { chmod, cp, mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { downloadOcrAsset, ocrAssets, ocrAssetPath, verifyOcrAsset } from "../app/latex/formula-ocr-assets.ts";
 
-if (process.platform !== "win32" || process.arch !== "x64") {
-  throw new Error("Build the Windows x64 package on Windows x64.");
+const windows = process.platform === "win32";
+if ((!windows && process.platform !== "linux") || process.arch !== "x64") {
+  throw new Error("Build the package on an x64 Windows or Linux host.");
 }
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const { version, productName, mainBinaryName, plugins, bundle } = JSON.parse(await readFile(path.join(root, "src-tauri", "tauri.conf.json"), "utf8"));
 const tauriCli = path.join(root, "node_modules/@tauri-apps/cli/tauri.js");
-const toolchain = path.join(process.env.LOCALAPPDATA, "CitationStudioTauriToolchain");
-const localCargo = path.join(toolchain, "cargo", "bin", "cargo.exe");
-const cargo = existsSync(localCargo) ? localCargo : "cargo.exe";
-const buildEnv = existsSync(localCargo)
+const toolchain = windows && process.env.LOCALAPPDATA
+  ? path.join(process.env.LOCALAPPDATA, "CitationStudioTauriToolchain") : undefined;
+const localCargo = toolchain && path.join(toolchain, "cargo", "bin", "cargo.exe");
+const bundledToolchain = localCargo && existsSync(localCargo);
+const cargo = bundledToolchain ? localCargo : "cargo";
+const buildEnv = bundledToolchain
   ? {
       ...process.env,
       CARGO_HOME: path.join(toolchain, "cargo"),
@@ -43,26 +46,38 @@ for (const asset of [ocrAssets.tokenizer, ocrAssets.wasm, ocrAssets.loader]) {
 }
 run(cargo, ["build", "--release", "--locked", "--manifest-path", "src-tauri/Cargo.toml"], buildEnv);
 
-run(process.execPath, [tauriCli, "bundle", "--bundles", "nsis", "--ci"], buildEnv);
+if (windows) run(process.execPath, [tauriCli, "bundle", "--bundles", "nsis", "--ci"], buildEnv);
 
 const output = path.join(root, "outputs");
 await mkdir(output, { recursive: true });
 const release = await mkdtemp(path.join(output, "tauri-"));
-const name = `${productName}-${version}-win-x64`;
+const name = `${productName}-${version}-${windows ? "win" : "linux"}-x64`;
 const portable = path.join(release, name);
-const installerName = `${name}-setup.exe`;
-const installer = path.join(release, installerName);
-await cp(path.join(root, "src-tauri", "target", "release", "bundle", "nsis", `${productName}_${version}_x64-setup.exe`), installer);
+const binary = mainBinaryName + (windows ? ".exe" : "");
+const targetDirectory = path.resolve(root, buildEnv.CARGO_TARGET_DIR ?? "src-tauri/target");
+const releaseBinaries = path.join(targetDirectory, "release");
 
 await mkdir(portable);
-await cp(path.join(root, "src-tauri", "target", "release", `${mainBinaryName}.exe`), path.join(portable, `${productName}.exe`));
-await cp(path.join(root, "TAURI.md"), path.join(portable, "README.md"));
+await cp(path.join(releaseBinaries, binary), path.join(portable, binary));
+await cp(path.join(root, windows ? "TAURI.md" : "LINUX.md"), path.join(portable, "README.md"));
+await cp(path.join(root, "LICENSE"), path.join(portable, "LICENSE"));
 for (const [source, target] of Object.entries(bundle.resources)) {
   const destination = path.join(portable, target);
   await mkdir(path.dirname(destination), { recursive: true });
   await cp(path.resolve(root, "src-tauri", source), destination);
 }
 
+if (!windows) {
+  await chmod(path.join(portable, binary), 0o755);
+  const archive = path.join(release, `${name}.tar.gz`);
+  run("tar", ["-czf", archive, "-C", release, name]);
+  console.log(archive);
+  process.exit(0);
+}
+
+const installerName = `${name}-setup.exe`;
+const installer = path.join(release, installerName);
+await cp(path.join(releaseBinaries, "bundle", "nsis", `${productName}_${version}_x64-setup.exe`), installer);
 const archive = path.join(release, `${name}.zip`);
 run("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", `
 $ErrorActionPreference = "Stop"

@@ -30,42 +30,17 @@ export type LookupResult = {
   item?: Reference;
   candidates?: Reference[];
   message?: string;
+  retryable?: boolean;
 };
-export type InputMode = "lines" | "list";
 export const batchLimit = 50;
 export const labels: Record<InputKind, string> = {
   doi: "DOI", arxiv: "arXiv", isbn: "ISBN", pmid: "PMID", url: "网址", title: "文本检索",
 };
 
-const numbered = /^\s*(?:\[\d{1,3}\]|【\d{1,3}】|[（(]\d{1,3}[)）]|\d{1,3}[、．]|\d{1,3}[.)](?=\s))\s*/;
+const numbered = /^(?:\[\d{1,3}\]|【\d{1,3}】|[（(]\d{1,3}[)）]|\d{1,3}[、．)）]|\d{1,3}\.(?=\s))\s*/;
 
-export function splitInput(value: string, mode: InputMode): string[] {
-  const lines = value.replace(/\r/g, "").split("\n");
-  if (mode === "lines") return lines.map(line => line.trim()).filter(Boolean);
-  const nonempty = lines.map(line => line.trim()).filter(
-    line => line && !/^(?:参考文献|references|bibliography|works cited)\s*[:：]?$/i.test(line),
-  );
-  if (nonempty.some(line => numbered.test(line))) {
-    const entries: string[] = [];
-    for (const line of nonempty) {
-      if (numbered.test(line) || !entries.length) entries.push(line.replace(numbered, ""));
-      else entries[entries.length - 1] += " " + line;
-    }
-    return entries.filter(Boolean);
-  }
-
-  const groups = value.replace(/\r/g, "").trim().split(/\n\s*\n/).map(group =>
-    group.split("\n").map(line => line.trim()).filter(line => nonempty.includes(line)),
-  ).filter(group => group.length);
-  if (groups.length > 1) return groups.map(group => group.join(" "));
-  const entries: string[] = [];
-  for (const line of nonempty) {
-    const previous = entries.at(-1);
-    if (previous && (/^(?:https?:\/\/|doi\s*[:：]|pp?\.?\s+\d)/i.test(line) || !/[.。!?！？)\]）】]$/.test(previous))) {
-      entries[entries.length - 1] += " " + line;
-    } else entries.push(line);
-  }
-  return entries;
+export function normalizeReferenceInput(value: string): string {
+  return value.trim().replace(numbered, "").trim();
 }
 
 function stripEnd(value: string): string {
@@ -142,18 +117,11 @@ export function nameFromString(value: string): Name {
   return parts.length > 1 ? { family: parts.at(-1), given: parts.slice(0, -1).join(" ") } : { literal: name };
 }
 
-export const exampleLines = [
-  "10.1038/nature14539",
+export const exampleReferences = [
+  "LeCun Y, Bengio Y, Hinton G. Deep learning.\nNature, 2015, 521: 436–444. DOI: 10.1038/nature14539",
   "https://arxiv.org/abs/1706.03762v7",
   "ISBN 9780140328721",
   "PMID 29052630",
-].join("\n");
-
-export const exampleList = [
-  "[1] LeCun Y, Bengio Y, Hinton G. Deep learning.",
-  "Nature, 2015, 521: 436–444. DOI: 10.1038/nature14539",
-  "[2] Vaswani A, Shazeer N, Parmar N, et al. Attention Is All You Need.",
-  "Advances in Neural Information Processing Systems, 2017.",
-].join("\n");
+];
 
 

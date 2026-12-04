@@ -7,6 +7,8 @@ mod journals;
 mod local_data;
 mod projects;
 mod text;
+mod todo_widget;
+mod tray;
 mod updates;
 
 use axum::{
@@ -54,7 +56,7 @@ async fn frontend(State(app): State<AppHandle>, request: Request) -> Response {
         }
         route if documents::valid_route(route) => "index.html",
         file if file.starts_with("/assets/") || file.starts_with("/styles/") => &file[1..],
-        "/favicon.ico" | "/studio-icon.png" => &path[1..],
+        "/favicon.ico" | "/studio-icon.png" | "/todo-widget.html" => &path[1..],
         _ => return StatusCode::NOT_FOUND.into_response(),
     };
     if entry == formula_ocr::MODEL_ENTRY {
@@ -63,7 +65,7 @@ async fn frontend(State(app): State<AppHandle>, request: Request) -> Response {
     }
     let resolver = app.asset_resolver();
     let is_ocr_asset = entry.starts_with("assets/formula-ocr/");
-    if is_ocr_asset || entry.starts_with("assets/vditor-") {
+    if is_ocr_asset || entry.starts_with("assets/vditor-") || entry == "todo-widget.html" {
         // The asset resolver can fall back to index.html. Probe the exact embedded key.
         if !resolver.iter().any(|(key, _)| key.as_ref() == path) {
             return StatusCode::NOT_FOUND.into_response();
@@ -87,7 +89,7 @@ async fn frontend(State(app): State<AppHandle>, request: Request) -> Response {
     } else {
         asset.mime_type.as_str()
     };
-    if entry != "index.html" && mime_type.starts_with("text/html") {
+    if !matches!(entry, "index.html" | "todo-widget.html") && mime_type.starts_with("text/html") {
         return StatusCode::NOT_FOUND.into_response();
     }
     Response::builder()
@@ -166,6 +168,9 @@ fn initialize(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
     app.manage(formula_ocr::ModelDownload::default());
     app.manage(updates::PendingUpdate::default());
     serve_frontend(app)?;
+    if let Err(error) = tray::initialize(app) {
+        eprintln!("无法创建 OOP 托盘图标：{error}");
+    }
     open_window(app)?;
     Ok(())
 }
@@ -173,10 +178,7 @@ fn initialize(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _, _| {
-            if let Some(window) = app.get_webview_window("main") {
-                let _ = window.unminimize();
-                let _ = window.set_focus();
-            }
+            tray::show_main_window(app);
         }))
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
@@ -193,6 +195,13 @@ fn main() {
             documents::export_project_document,
             updates::desktop_info,
             updates::open_data_folder,
+            tray::hide_to_tray,
+            tray::restore_main_window,
+            todo_widget::open_todo_widget,
+            todo_widget::resize_todo_widget,
+            todo_widget::open_todos_in_main,
+            todo_widget::edit_widget_todo,
+            tray::exit_oop,
             updates::check_app_update,
             updates::install_app_update,
             formula_ocr::formula_model_download_status,

@@ -1,4 +1,5 @@
 use super::{credentials, normalized_title, parse_issn, JournalService};
+#[cfg(windows)]
 use keyring::{Entry, Error as CredentialError};
 use regex::Regex;
 use reqwest::{Client, StatusCode};
@@ -235,7 +236,7 @@ fn preference_path(window: &WebviewWindow) -> PathBuf {
         .state::<crate::local_data::LocalData>()
         .0
         .join("settings")
-        .join("easyscholar.dpapi")
+        .join(credentials::FILE_NAME)
 }
 
 fn legacy_cookie(window: &WebviewWindow) -> tauri::Result<Option<tauri::webview::Cookie<'static>>> {
@@ -254,19 +255,24 @@ fn read_preference(window: &WebviewWindow) -> Result<Option<String>, &'static st
     if let Some(value) = credentials::read(&path).map_err(|_| CREDENTIAL_ERROR)? {
         return Ok((!value.is_empty()).then_some(value));
     }
-    let legacy = Entry::new("com.researchtools.tauriprototype", "easyScholar")
-        .map_err(|_| CREDENTIAL_ERROR)?;
-    let saved = match legacy.get_password() {
-        Ok(value) => Some(value),
-        Err(CredentialError::NoEntry) => legacy_cookie(window)
-            .ok()
-            .flatten()
-            .map(|cookie| cookie.value().to_owned()),
-        Err(_) => return Err(CREDENTIAL_ERROR),
+    #[cfg(windows)]
+    {
+        let legacy = Entry::new("com.researchtools.tauriprototype", "easyScholar")
+            .map_err(|_| CREDENTIAL_ERROR)?;
+        let saved = match legacy.get_password() {
+            Ok(value) => Some(value),
+            Err(CredentialError::NoEntry) => legacy_cookie(window)
+                .ok()
+                .flatten()
+                .map(|cookie| cookie.value().to_owned()),
+            Err(_) => return Err(CREDENTIAL_ERROR),
+        }
+        .filter(|value| value == DISABLED || valid_key(value));
+        credentials::write(&path, saved.as_deref().unwrap_or("")).map_err(|_| CREDENTIAL_ERROR)?;
+        Ok(saved)
     }
-    .filter(|value| value == DISABLED || valid_key(value));
-    credentials::write(&path, saved.as_deref().unwrap_or("")).map_err(|_| CREDENTIAL_ERROR)?;
-    Ok(saved)
+    #[cfg(not(windows))]
+    Ok(None)
 }
 
 #[derive(Clone, Copy, Serialize, PartialEq, Eq)]

@@ -111,10 +111,19 @@ function cleanBibliography(html: string): string {
   return target.innerHTML;
 }
 
-export async function formatReferences(items: Reference[], format: Format): Promise<Output> {
+export async function formatReferences(items: Reference[], format: Format, { abbreviateJournals = false } = {}): Promise<Output> {
   if (!items.length) return { text: "" };
-  const [{ Cite, plugins }] = await libraries();
-  const cite = new Cite(uniqueKeys(items));
+  const [[{ Cite, plugins }], iso4] = await Promise.all([
+    libraries(),
+    format.id === "bibtex" && abbreviateJournals ? import("./journal-iso4") : undefined,
+  ]);
+  const records = iso4 ? items.map(item => {
+    const title = item["container-title"];
+    if (item.type !== "article-journal" || !title) return item;
+    const abbreviation = iso4.findJournalIso4(title);
+    return abbreviation ? { ...item, "container-title": abbreviation.value } : item;
+  }) : items;
+  const cite = new Cite(uniqueKeys(records));
   if (format.id === "bibtex") {
     const entries = cite.format("bibtex", { format: "object" });
     return { text: formatBibtex(entries, plugins.config.get("@bibtex").biber) };

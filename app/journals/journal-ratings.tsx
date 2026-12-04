@@ -1,42 +1,18 @@
 "use client";
 
-import { type ChangeEvent, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import { ArrowUpRight } from "lucide-react";
 import { jcrRequest, scholarRequest } from "../../lib/journal-api";
-import { findCasRankings, readCasRankings, type CasIndex } from "../../lib/journal-cas";
+import { findCasRankings, type CasIndex } from "../../lib/journal-cas";
 import type { EasyScholarRanks, EasyScholarResult } from "../../lib/journal-easyscholar";
 import type { JcrResult } from "../../lib/journal-jcr";
+import { openJournalSettings } from "../../lib/journal-settings";
 import type { Journal } from "../../lib/journals";
 
-export function CasRankingsImport({ onImport }: { onImport: (index: CasIndex) => void }) {
-  const [status, setStatus] = useState("");
-  const [reading, setReading] = useState(false);
-
-  async function handleFile(event: ChangeEvent<HTMLInputElement>) {
-    const input = event.currentTarget;
-    const file = input.files?.[0];
-    if (!file) return;
-    setReading(true);
-    try {
-      const rankings = readCasRankings(await file.text());
-      onImport(rankings);
-      setStatus(`已导入 ${rankings.size} 个 ISSN 的分区记录。`);
-    } catch (error) {
-      setStatus(error instanceof Error ? error.message : "文件读取失败，请重试。");
-    } finally {
-      input.value = "";
-      setReading(false);
-    }
-  }
-
-  return (
-    <details className="cas-import">
-      <summary>导入中科院分区表</summary>
-      <p>可导入机构提供的历史数据。请使用 UTF-8 CSV，列名为 ISSN、学科、分区、类别、年份。类别填写大类或小类。文件仅在当前页面读取。</p>
-      <input type="file" aria-label="选择中科院分区 CSV" accept=".csv,text/csv" disabled={reading} onChange={event => void handleFile(event)} />
-      <span role="status">{reading ? "正在读取文件…" : status}</span>
-    </details>
-  );
+function JournalSettingsLink({ children }: { children: string }) {
+  return <button className="journal-settings-link" type="button" aria-haspopup="dialog" onClick={openJournalSettings}>
+    {children}
+  </button>;
 }
 
 function JcrRankings({ query, hasEasyScholarQuartile }: { query: string; hasEasyScholarQuartile: boolean }) {
@@ -114,10 +90,10 @@ function useEasyScholar(title: string, opened: boolean, revision: number) {
 function EasyScholarStatus({ state }: { state?: EasyScholarResult["state"] }) {
   switch (state) {
     case "matched": return <p>下列 easyScholar 指标按刊名匹配，接口未提供数据年份。</p>;
-    case "unset": return <p>可在 <a href="#easyscholar-settings">easyScholar 设置</a> 中添加密钥，查看影响因子和更多分区。</p>;
+    case "unset": return <p>可在 <JournalSettingsLink>easyScholar 设置</JournalSettingsLink> 中添加密钥，查看影响因子和更多分区。</p>;
     case "disabled": return <p>此处已停用 easyScholar。</p>;
     case "unmatched": return <p>easyScholar 未返回该刊的分区或指标。</p>;
-    case "invalid": return <p>easyScholar 拒绝了密钥，请在 <a href="#easyscholar-settings">设置</a> 中更新。</p>;
+    case "invalid": return <p>easyScholar 拒绝了密钥，请在 <JournalSettingsLink>easyScholar 设置</JournalSettingsLink> 中更新。</p>;
     case "limited": return <p>easyScholar 查询过于频繁，请稍后重新检索。</p>;
     case "unavailable": return <p>暂时无法查询 easyScholar，请稍后重试。</p>;
     default: return <p>正在查询 easyScholar…</p>;
@@ -176,7 +152,8 @@ export function JournalRatings({ journal, cas, initiallyOpen, providerRevision }
           {casRanks.length ? <>
             <p>{casRanks[0].year} 年版 · 本地导入</p>
             <ul>{casRanks.map(({ category, zone, level }, index) => <li key={index}><strong>{zone}</strong> {level} · {category}</li>)}</ul>
-          </> : <p>{cas ? "导入的分区表未匹配到 ISSN。" : ranks?.sciUp || ranks?.sciUpSmall ? "可导入机构分区表核对年份。" : "可导入机构提供的历史分区表。"}</p>}
+          </> : cas ? <p>导入的分区表未匹配到 ISSN。</p> :
+            <p>可在 <JournalSettingsLink>期刊检索设置</JournalSettingsLink> 中导入机构提供的分区表。</p>}
           <RatingSource href="https://las.cas.cn/news/tzgg/202603/t20260327_8178738.html">停止更新公告</RatingSource>
         </div>
       </div>

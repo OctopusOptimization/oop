@@ -224,7 +224,6 @@ html[data-workspace-background="grid"] {
   background-size: 26px 26px;
 }
 html[data-workspace-background] body { background-color: transparent; }
-.studio-shell .workspace { background: var(--field); }
 
 .studio-shell .tool-intro {
   animation: none;

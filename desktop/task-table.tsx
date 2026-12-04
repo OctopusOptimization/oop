@@ -1,6 +1,7 @@
 import { Fragment, useEffect, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
-import { Check, ChevronDown, ChevronRight, ListChecks, PanelRight, Pencil, Plus, X } from "lucide-react";
-import { displayTaskDue, displayTaskTimestamp, isTaskOverdue, normalizeTaskDue, priorities, statuses, type Project, type Status, type Task, type TaskPlacement } from "./project-data";
+import { Check, ChevronDown, ChevronRight, ListChecks, PanelRight, Pencil, Plus, Trash2, X } from "lucide-react";
+import { displayTaskDue, displayTaskTimestamp, isTaskOverdue, normalizeTaskDue, type Project, type Status, type Task, type TaskOption, type TaskPlacement } from "./project-data";
+import { TaskOptionItems, taskOptionStyle } from "./task-options";
 import { checklistLimit, QuickTaskStep } from "./task-checklist";
 
 export const taskColumns = [
@@ -12,7 +13,7 @@ export const taskColumns = [
   { id: "created", label: "创建时间", width: 144, minWidth: 98 },
 ] as const;
 export type TaskColumn = typeof taskColumns[number]["id"];
-const titleColumn = { id: "title", label: "任务标题", width: 270, minWidth: 184 } as const;
+const titleColumn = { id: "title", label: "待办标题", width: 270, minWidth: 184 } as const;
 const maxColumnWidth = 1600;
 type TaskWidthColumn = TaskColumn | typeof titleColumn.id;
 export type ColumnWidths = Partial<Record<TaskWidthColumn, number>>;
@@ -116,13 +117,16 @@ function GroupNameEditor({ name, onSave, onClose }: { name: string; onSave: (nam
   </form>;
 }
 
-export function TaskTable({ groups, columns, widths, onResize, projects, listNames, defaultListId, now, selected, working, openTask, setStatus, setStep, addStep, groupFooter, renameGroup }: {
+export function TaskTable({ groups, columns, widths, onResize, projects, listNames, defaultListId, now, selected, working, openTask, setStatus, setStep, addStep,
+  groupFooter, renameGroup, removeTask, statusOptions, priorityOptions, groupedByStatus }: {
   groups: TaskGroup[]; columns: TaskColumn[]; projects: Map<string, Project>; now: string; selected?: string; working: boolean;
+  statusOptions: TaskOption[]; priorityOptions: TaskOption[]; groupedByStatus: boolean;
   widths: ColumnWidths;
   onResize: (widths: ColumnWidths) => void;
   listNames: Map<string, string>;
   defaultListId?: string;
   openTask: (task: Task) => void; setStatus: (task: Task, status: Status) => void; setStep: (task: Task, index: number) => void;
+  removeTask: (task: Task) => void;
   addStep: (task: Task, text: string) => Promise<void>;
   groupFooter: (group: TaskGroup) => ReactNode;
   renameGroup: (group: TaskGroup, name: string) => Promise<void>;
@@ -158,6 +162,8 @@ export function TaskTable({ groups, columns, widths, onResize, projects, listNam
   }
   const tableWidth = viewportWidth ? viewportWidth + Math.max(0, overflow) : preferredWidth;
   const scrollable = overflow > 0;
+  const statusById = new Map(statusOptions.map(option => [option.id, option]));
+  const priorityById = new Map(priorityOptions.map(option => [option.id, option]));
 
   useLayoutEffect(() => {
     const element = viewport.current;
@@ -171,14 +177,18 @@ export function TaskTable({ groups, columns, widths, onResize, projects, listNam
 
   function cell(column: TaskColumn, task: Task, project: Project | undefined, disabled: boolean) {
     switch (column) {
-      case "status": return <select className="task-status" value={task.status} disabled={disabled} data-tone={task.status}
-        aria-label={task.title + " 的状态"} onChange={event => setStatus(task, event.target.value as Status)}>
-        {Object.entries(statuses).map(([id, title]) => <option value={id} key={id}>{title}</option>)}
+      case "status": return <select className="task-status task-option" value={task.status} disabled={disabled}
+        style={taskOptionStyle(statusById.get(task.status))}
+        aria-label={task.title + " 的状态"} onChange={event => setStatus(task, event.target.value)}>
+        <TaskOptionItems options={statusOptions} />
       </select>;
       case "due": return task.due ? <time dateTime={normalizeTaskDue(task.due)} title={displayTaskDue(task.due)}
         data-overdue={isTaskOverdue(task, now)}>{displayTaskDue(task.due)}</time> : "—";
-      case "priority": return <span className="task-priority" data-tone={task.priority}>{priorities[task.priority]}</span>;
-      case "source": return project ? <span title={project.name}>{project.name}</span> : "独立任务";
+      case "priority": {
+        const option = priorityById.get(task.priority);
+        return option && <span className="task-priority task-option" style={taskOptionStyle(option)} title={option.name}>{option.name}</span>;
+      }
+      case "source": return project ? <span title={project.name}>{project.name}</span> : "独立待办";
       case "list": return listNames.get(task.listId ?? defaultListId ?? "") ?? "—";
       case "created": {
         const date = new Date(task.createdAt.replace(" ", "T") + "Z");
@@ -244,7 +254,7 @@ export function TaskTable({ groups, columns, widths, onResize, projects, listNam
         const editName = () => { if (!working) setEditingGroup(group.id); };
         return <tbody key={group.id}>
           <tr className="task-table-group"><th scope="rowgroup" colSpan={visible.length + 1}>
-            <div className="task-group-heading">
+            <div className="task-group-heading" style={groupedByStatus ? taskOptionStyle(statusById.get(group.id)) : undefined}>
               <button className="task-group-toggle" type="button" aria-expanded={!closed} aria-label={`${closed ? "展开" : "折叠"}分组 ${group.title}`}
                 onClick={() => setCollapsed(current => ({ ...current, [group.id]: !closed }))}>
                 {closed ? <ChevronRight size={15} aria-hidden="true" /> : <ChevronDown size={15} aria-hidden="true" />}
@@ -299,6 +309,8 @@ export function TaskTable({ groups, columns, widths, onResize, projects, listNam
                       aria-label={addLabel} title="新增检查项" onClick={startStep}><Plus size={14} aria-hidden="true" /></button>}
                     <button className="task-table-open" type="button" disabled={working} aria-label={"打开详情 " + task.title}
                       title="打开详情" onClick={() => openTask(task)}><PanelRight size={15} aria-hidden="true" /></button>
+                    <button className="task-table-open task-delete" type="button" disabled={working} aria-label={`删除 ${task.title}`}
+                      title="删除待办" onClick={() => removeTask(task)}><Trash2 size={15} aria-hidden="true" /></button>
                   </div>
                 </td>
                 {visible.map(column => <td key={column.id} data-field={column.id}>{cell(column.id, task, project, disabled)}</td>)}

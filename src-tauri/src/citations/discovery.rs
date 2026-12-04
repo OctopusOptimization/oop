@@ -11,9 +11,9 @@ use chrono::{Datelike, Utc};
 use regex::Regex;
 use reqwest::Url;
 use serde_json::Value;
-use std::{collections::HashSet, sync::LazyLock};
+use std::{cmp::Reverse, collections::HashSet, sync::LazyLock};
 
-static YEAR: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\b(?:19|20)[0-9]{2}\b").unwrap());
+static YEAR: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\b(?:18|19|20)[0-9]{2}\b").unwrap());
 
 fn accessed() -> DateParts {
     let today = Utc::now();
@@ -127,62 +127,86 @@ pub async fn website(clients: &Clients, value: &str) -> ProviderResult<LookupRes
 
 fn rank_candidates(
     value: &str,
-    year: Option<u16>,
+    years: &HashSet<u16>,
     candidates: &[Reference],
 ) -> (Option<Reference>, Vec<Reference>) {
+    struct Ranked<'a> {
+        item: &'a Reference,
+        exact: bool,
+        strong: bool,
+        partial: bool,
+        evidence: u8,
+    }
     let query = normalized_title(value);
     let query_length = query.encode_utf16().count();
-    let mut exact = Vec::new();
-    let mut contained = Vec::new();
-    let mut partial = Vec::new();
-    for (index, item) in candidates.iter().enumerate() {
+    let mut ranked = Vec::new();
+    for item in candidates {
         let title = normalized_title(&item.title);
+        if title.is_empty() {
+            continue;
+        }
         let title_length = title.encode_utf16().count();
-        if title == query {
-            exact.push(index);
-        }
-        if title_length.min(query_length) >= 5 && (title.contains(&query) || query.contains(&title))
-        {
-            partial.push(index);
-        }
-        if title_length >= 12
-            && query.contains(&title)
-            && year.is_some()
-            && item.year() == year
-            && item.author.iter().flatten().take(2).any(|person| {
-                let family = person
+        let position = query.find(&title);
+        let metadata = match position {
+            Some(start) => format!("{} {}", &query[..start], &query[start + title.len()..]),
+            None => query.clone(),
+        };
+        let matching_year = item
+            .year()
+            .is_some_and(|year| years.contains(&year) && metadata.contains(&year.to_string()));
+        let matching_author = item.author.iter().flatten().take(2).any(|person| {
+            let family = normalized_title(
+                person
                     .family
                     .as_deref()
-                    .map(normalized_title)
-                    .unwrap_or_default();
-                family.encode_utf16().count() > 1 && query.contains(&family)
-            })
-        {
-            contained.push(index);
-        }
+                    .or(person.literal.as_deref())
+                    .unwrap_or_default(),
+            );
+            family.encode_utf16().count() > 1 && metadata.contains(&family)
+        });
+        let venue = normalized_title(item.container.as_deref().unwrap_or_default());
+        let matching_venue = venue.encode_utf16().count() >= 4 && metadata.contains(&venue);
+        ranked.push(Ranked {
+            item,
+            exact: title == query,
+            strong: title_length >= 8
+                && position.is_some()
+                && matching_year
+                && (matching_author
+                    || (item.author.as_ref().is_none_or(Vec::is_empty) && matching_venue)),
+            partial: title_length.min(query_length) >= 5
+                && (position.is_some() || title.contains(&query)),
+            evidence: u8::from(matching_year)
+                + u8::from(matching_author)
+                + u8::from(matching_venue),
+        });
     }
-    let selected = match (exact.as_slice(), partial.len(), contained.as_slice()) {
-        ([index], 1, _) | ([], _, [index]) => Some(candidates[*index].clone()),
-        _ => None,
-    };
-    let mut seen = HashSet::new();
-    let ordered = exact
+    ranked.sort_by_key(|rank| Reverse((rank.exact, rank.strong, rank.partial, rank.evidence)));
+    let second = ranked.get(1);
+    let selected = ranked.first().and_then(|best| {
+        let unique_exact = best.exact
+            && !second.is_some_and(|next| next.exact)
+            && query_length >= 5
+            && (query_length >= 12 || !second.is_some_and(|next| next.partial));
+        let unique_strong = best.strong
+            && !second.is_some_and(|next| next.strong && next.evidence == best.evidence);
+        (unique_exact || unique_strong).then(|| best.item.clone())
+    });
+    let ordered = ranked
         .into_iter()
-        .chain(contained)
-        .chain(partial)
-        .chain(0..candidates.len())
-        .filter(|index| seen.insert(*index))
         .take(5)
-        .map(|index| candidates[index].clone())
+        .map(|rank| rank.item.clone())
         .collect();
     (selected, ordered)
 }
 
 pub async fn title(clients: &Clients, value: &str) -> ProviderResult<LookupResult> {
-    let year = YEAR
-        .find(value)
-        .and_then(|year| year.as_str().parse::<u16>().ok());
-    let is_citation = year.is_some() && value.contains(['.', '。', ';', '；']);
+    let years: HashSet<u16> = YEAR
+        .find_iter(value)
+        .filter_map(|year| year.as_str().parse().ok())
+        .collect();
+    let is_citation = !years.is_empty()
+        && value.contains(['.', '。', ';', '；', ',', '，', '(', ')', '（', '）']);
     let query_field = if is_citation {
         "query.bibliographic"
     } else {
@@ -207,15 +231,15 @@ pub async fn title(clients: &Clients, value: &str) -> ProviderResult<LookupResul
         .await
     };
     let (crossref, datacite) = tokio::join!(json(request), datacite);
-    if crossref.is_err() && (is_citation || datacite.is_err()) {
-        return Err(());
-    }
-    let crossref = crossref.unwrap_or_default();
     let datacite = datacite.unwrap_or_default();
     let supplement: Vec<_> = array(&datacite["data"])
         .iter()
         .filter_map(datacite_record)
         .collect();
+    if crossref.is_err() && supplement.is_empty() {
+        return Err(());
+    }
+    let crossref = crossref.unwrap_or_default();
     let source = if supplement.is_empty() {
         "Crossref"
     } else {
@@ -226,9 +250,16 @@ pub async fn title(clients: &Clients, value: &str) -> ProviderResult<LookupResul
         .iter()
         .filter_map(csl_record)
         .chain(supplement)
-        .filter(|item| seen.insert(item.id.clone()))
+        .filter(|item| {
+            seen.insert(
+                item.doi
+                    .as_deref()
+                    .map(str::to_ascii_lowercase)
+                    .unwrap_or_else(|| item.id.clone()),
+            )
+        })
         .collect();
-    let (item, candidates) = rank_candidates(value, year, &candidates);
+    let (item, candidates) = rank_candidates(value, &years, &candidates);
     let message = if item.is_some() {
         None
     } else if candidates.is_empty() {
@@ -242,6 +273,7 @@ pub async fn title(clients: &Clients, value: &str) -> ProviderResult<LookupResul
         item,
         candidates: Some(candidates),
         message,
+        retryable: None,
     })
 }
 
@@ -264,12 +296,44 @@ mod tests {
             }))
             .unwrap(),
         ];
-        let (selected, shown) = rank_candidates("A sample article", None, &candidates);
+        let (selected, shown) = rank_candidates("A sample article", &HashSet::new(), &candidates);
         assert!(selected.is_none());
         assert_eq!(shown.len(), 2);
-        let (selected, shown) =
-            rank_candidates("Zhang. A sample article. 2015.", Some(2015), &candidates);
+        let (selected, shown) = rank_candidates(
+            "Zhang. A sample article. 2015.",
+            &HashSet::from([2015]),
+            &candidates,
+        );
         assert_eq!(selected.unwrap().id, "10.1/a");
         assert_eq!(shown[0].id, "10.1/a");
+    }
+
+    #[test]
+    fn exact_titles_outrank_related_titles_and_title_years_do_not_count_as_metadata() {
+        let exact = csl_record(&json!({
+            "DOI":"10.1/a", "title":["Optimization in 2018"], "issued":{"date-parts":[[2020]]},
+            "author":[{"family":"Li"}], "container-title":["Optimization"]
+        }))
+        .unwrap();
+        let related = csl_record(&json!({
+            "DOI":"10.1/b", "title":["Optimization in 2018: A survey"], "issued":{"date-parts":[[2018]]},
+            "author":[{"family":"Lee"}], "container-title":["Optimization"]
+        })).unwrap();
+        let candidates = [related, exact];
+        let (selected, _) =
+            rank_candidates("Optimization in 2018", &HashSet::from([2018]), &candidates);
+        assert_eq!(selected.unwrap().id, "10.1/a");
+        let (selected, _) = rank_candidates(
+            "Li. Optimization in 2018. Optimization, 2020.",
+            &HashSet::from([2018, 2020]),
+            &candidates,
+        );
+        assert_eq!(selected.unwrap().id, "10.1/a");
+        let (selected, _) = rank_candidates(
+            "Lee. Optimization in 2018. Optimization, 2020.",
+            &HashSet::from([2018, 2020]),
+            &candidates,
+        );
+        assert!(selected.is_none());
     }
 }
