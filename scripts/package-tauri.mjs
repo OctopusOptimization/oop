@@ -72,6 +72,12 @@ if (!windows) {
   const archive = path.join(release, `${name}.tar.gz`);
   run("tar", ["-czf", archive, "-C", release, name]);
   console.log(archive);
+  run(process.execPath, [
+    "scripts/package-linux-installer.mjs",
+    archive,
+    "src-tauri/icons/linux.png",
+    path.join(release, `${name}-setup.run`),
+  ]);
   process.exit(0);
 }
 

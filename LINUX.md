@@ -1,10 +1,20 @@
-# OOP · Linux x64 便携版
+# OOP · Linux x64
 
 在 Ubuntu 24.04 x64 上构建和验证。需要桌面会话及系统安装的 WebKitGTK 4.1、GTK 3 和 Ayatana AppIndicator。Ubuntu 24.04 可用以下命令补齐运行依赖。
 
 ```sh
 sudo apt install libwebkit2gtk-4.1-0 libayatana-appindicator3-1
 ```
+
+### 安装版
+
+在下载目录运行 `bash OOP-<版本>-linux-x64-setup.run`。安装程序将 OOP 放在 `~/.local/opt/OOP`，并为当前用户添加应用菜单图标。之后按 `Super` 搜索 OOP 即可打开。安装步骤无需 `sudo`。
+
+在安装命令末尾加上 `--desktop` 可同时创建桌面快捷方式。如果 Ubuntu 提示快捷方式尚未获准启动，右键点击图标并选择「允许启动」。
+
+已有安装版可运行新版安装程序进行升级，原有 `~/.local/opt/OOP/data` 会保留。从便携版迁移时，先退出 OOP，再把便携目录中的 `data` 复制到安装目录。
+
+### 便携版
 
 将 `OOP-<版本>-linux-x64.tar.gz` 解压到当前用户可写的目录，进入解压后的文件夹，执行 `./OOP`。首次启动会在 `OOP` 同级创建 `data`。待办、收藏、设置、模型和下载的文件都保存在这里。
 
@@ -22,4 +32,4 @@ npm ci
 node scripts/package-tauri.mjs
 ```
 
-便携包生成在 `outputs`。首次使用截图识别时，应用会下载并校验模型。
+安装版和便携版生成在 `outputs`。首次使用截图识别时，应用会下载并校验模型。

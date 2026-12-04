@@ -8,7 +8,8 @@ OOP 是一套面向论文写作、期刊查询和投稿准备的科研工具，�
 
 - **Windows x64 安装版** — 下载 `OOP-<版本>-win-x64-setup.exe` 并运行。安装后可在 **设置 → 帮助与关于** 检查更新。
 - **Windows x64 便携版** — 解压 `OOP-<版本>-win-x64.zip`，运行 `OOP.exe`。
-- **Linux x64 便携版** — 将 `OOP-<版本>-linux-x64.tar.gz` 解压到可写目录，运行 `./OOP`。[Linux 运行与构建说明](LINUX.md)
+- **Linux x64 安装版** — 运行 `bash OOP-<版本>-linux-x64-setup.run`，之后从应用菜单打开 OOP。[Linux 安装与构建说明](LINUX.md)
+- **Linux x64 便携版** — 将 `OOP-<版本>-linux-x64.tar.gz` 解压到可写目录，运行 `./OOP`。
 
 Windows 版使用 Microsoft Edge WebView2，Linux 版使用 WebKitGTK 4.1。收藏、草稿、模型和导出文件保存在可执行文件同级的 `data` 目录，可在 **设置 → 数据存储** 中查看。
 
