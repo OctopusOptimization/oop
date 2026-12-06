@@ -1,6 +1,6 @@
 import type { BibtexAnnotationConfig, BibtexEntry } from "@citation-js/core";
 import { compareBibtexFields } from "./bibtex-fields";
-import { normalizedTitle, yearOf, type Reference } from "./references";
+import { cleanCitationAuthors, normalizedTitle, yearOf, type Reference } from "./references";
 
 export const defaultFormat = { id: "bibtex", label: "BibTeX · LaTeX", short: "BibTeX", locale: "en-US" } as const;
 
@@ -40,14 +40,15 @@ function readStyle(filename: string): Promise<string> {
 function uniqueKeys(items: Reference[]): Reference[] {
   const occupied = new Set<string>();
   return items.map(item => {
-    const first = item.author?.[0];
+    const author = cleanCitationAuthors(item.author);
+    const first = author?.[0];
     const family = normalizedTitle(first?.family ?? first?.literal ?? "").replace(/[^a-z]/g, "");
     const word = item.title.normalize("NFKD").toLowerCase().match(/[a-z][a-z0-9]{2,}/g)?.find(value => !["the", "and", "for", "with"].includes(value));
     const base = (family || "ref") + (yearOf(item) ?? "") + (word?.slice(0, 20) ?? "");
     let id = base;
     for (let suffix = 2; occupied.has(id); suffix++) id = base + "x" + suffix;
     occupied.add(id);
-    return { ...item, id, "citation-key": id };
+    return { ...item, author, id, "citation-key": id };
   });
 }
 
@@ -56,7 +57,9 @@ function formatBibtex(entries: BibtexEntry[], { annotationMarker, namedAnnotatio
     const fields = Object.entries(properties).sort(([first], [second]) => compareBibtexFields(first, second));
     const lines = [`@${type}{${label},`];
     for (const [field, value] of fields) {
-      lines.push(`\t${field} = {${value}},`);
+      // Citation.js protects every capitalized word. Keep protection for abbreviations, mixed case, and TeX.
+      const formatted = field === "title" ? value.replace(/(?<!\\)\{([A-Z][a-z]+|A)\}/g, "$1") : value;
+      lines.push(`\t${field} = {${formatted}},`);
       for (const [name, annotation] of Object.entries(annotations?.[field] ?? {})) {
         const suffix = name === "default" ? "" : namedAnnotationMarker + name;
         lines.push(`\t${field}${annotationMarker}${suffix} = {${annotation}},`);

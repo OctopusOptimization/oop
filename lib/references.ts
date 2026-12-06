@@ -1,4 +1,13 @@
 export type Name = { given?: string; family?: string; literal?: string };
+const affiliationAddress = /\b(?:school|college|department|faculty|division|university|institute|laborator(?:y|ies)|center|centre|hospital)\b[^,]*,(?:[^,]*,)*[^,]*\b[0-9]{4,6}\b[^,]*,\s*[^,]+$/i;
+
+export function cleanCitationAuthors(authors?: Name[]): Name[] | undefined {
+  // Some publishers deposit department addresses as corporate authors.
+  if (!authors?.some(person => person.given && person.family)) return authors;
+  return authors.filter(person =>
+    person.given || person.family || !person.literal || !affiliationAddress.test(person.literal));
+}
+
 export type DateParts = { "date-parts": number[][] };
 export type Reference = {
   id: string;

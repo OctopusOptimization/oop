@@ -1,7 +1,7 @@
 import { XMLParser } from "fast-xml-parser";
 import { load } from "cheerio/slim";
 import {
-  identify, nameFromString, normalizedTitle, textDate, yearOf,
+  cleanCitationAuthors, identify, nameFromString, normalizedTitle, textDate, yearOf,
   type DateParts, type LookupResult, type Name, type Reference,
 } from "./references";
 
@@ -35,7 +35,7 @@ function authors(value: unknown): Name[] | undefined {
   const items = asArray(value).map(asObject).map(author => ({
     given: cleanText(author.given), family: cleanText(author.family), literal: cleanText(author.literal ?? author.name),
   })).filter(author => author.family || author.literal || author.given);
-  return items.length ? items : undefined;
+  return items.length ? cleanCitationAuthors(items) : undefined;
 }
 function languageOf(title: string, language?: string): string | undefined {
   if (language && language !== "und") return /^(?:zho|chi|zh)$/i.test(language) ? "zh-CN" : language;
@@ -76,14 +76,22 @@ function cslRecord(value: unknown): Reference | undefined {
   if (!title) return undefined;
   const doi = string(data.DOI ?? data.doi);
   const type = string(data.type) ?? "document";
+  const kind = crossrefTypes[type] ?? type;
+  const volume = string(data.volume), issue = string(data.issue);
+  const issueData = asObject(data["journal-issue"]);
+  const issueDate = kind === "article-journal"
+    ? dateParts(issueData["published-print"]) ?? dateParts(issueData["published-online"]) ??
+      (volume || issue ? dateParts(data["published-print"]) : undefined)
+    : undefined;
   return {
     id: doi ?? (string(data.id) || normalizedTitle(title)),
-    type: crossrefTypes[type] ?? type, title,
+    type: kind, title,
     author: authors(data.author),
-    issued: dateParts(data.issued) ?? dateParts(data.published) ?? dateParts(data["published-print"]) ?? dateParts(data["published-online"]),
+    issued: issueDate ?? dateParts(data.issued) ?? dateParts(data.published) ??
+      dateParts(data["published-print"]) ?? dateParts(data["published-online"]),
     "container-title": cleanText(asArray(data["container-title"])[0]),
     publisher: cleanText(data.publisher), "publisher-place": cleanText(data["publisher-place"] ?? data["publisher-location"]),
-    edition: string(data.edition), volume: string(data.volume), issue: string(data.issue),
+    edition: string(data.edition), volume, issue,
     page: string(data.page ?? data["article-number"]), DOI: doi,
     ISBN: string(asArray(data.ISBN)[0]), PMID: string(data.PMID),
     URL: doi && /^https?:\/\/(?:dx\.)?doi\.org\//i.test(string(data.URL) ?? "") ? undefined : safeHttp(string(data.URL)),
@@ -424,7 +432,7 @@ async function titleMatches(value: string): Promise<LookupResult> {
   const citation = years.size > 0 && /[.。;；,，()（）]/.test(value);
   url.search = new URLSearchParams({
     [citation ? "query.bibliographic" : "query.title"]: value, rows: "8",
-    select: "DOI,title,author,issued,published,container-title,publisher,volume,issue,page,article-number,type,URL,ISBN",
+    select: "DOI,title,author,issued,published,published-print,published-online,container-title,publisher,volume,issue,page,article-number,type,URL,ISBN",
   }).toString();
   const search = await Promise.allSettled([
     json(url),
@@ -444,8 +452,12 @@ async function titleMatches(value: string): Promise<LookupResult> {
   if (crossref.status === "rejected" && !supplemental.length) throw crossref.reason;
   const text = normalizedTitle(value);
   const seen = new Set<string>();
-  const candidates = [...asArray(data.items).map(cslRecord), ...supplemental].flatMap(item => {
-    if (!item) return [];
+  const records = asArray(data.items).flatMap(value => {
+    const item = cslRecord(value);
+    const onlineYear = dateParts(asObject(value)["published-online"])?.["date-parts"][0][0];
+    return item ? [{ item, onlineYear }] : [];
+  });
+  const candidates = [...records, ...supplemental.map(item => ({ item, onlineYear: undefined }))].flatMap(({ item, onlineYear }) => {
     const key = item.DOI?.toLowerCase() ?? item.id;
     if (seen.has(key)) return [];
     seen.add(key);
@@ -453,8 +465,10 @@ async function titleMatches(value: string): Promise<LookupResult> {
     if (!title) return [];
     const position = text.indexOf(title);
     const metadata = position < 0 ? text : text.slice(0, position) + " " + text.slice(position + title.length);
-    const year = String(yearOf(item) ?? "");
-    const matchingYear = years.has(year) && metadata.includes(year);
+    const matchingYear = [yearOf(item), onlineYear].some(year => {
+      const value = String(year ?? "");
+      return years.has(value) && metadata.includes(value);
+    });
     const matchingAuthor = (item.author ?? []).slice(0, 2).some(person => {
       const family = normalizedTitle(person.family ?? person.literal ?? "");
       return family.length > 1 && metadata.includes(family);

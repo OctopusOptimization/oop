@@ -151,9 +151,10 @@ fn rank_candidates(
             Some(start) => format!("{} {}", &query[..start], &query[start + title.len()..]),
             None => query.clone(),
         };
-        let matching_year = item
-            .year()
-            .is_some_and(|year| years.contains(&year) && metadata.contains(&year.to_string()));
+        let matching_year = [item.year(), item.online_year]
+            .into_iter()
+            .flatten()
+            .any(|year| years.contains(&year) && metadata.contains(&year.to_string()));
         let matching_author = item.author.iter().flatten().take(2).any(|person| {
             let family = normalized_title(
                 person
@@ -214,7 +215,7 @@ pub async fn title(clients: &Clients, value: &str) -> ProviderResult<LookupResul
     };
     let request = clients.registry.get("https://api.crossref.org/works").query(&[
         (query_field, value), ("rows", "8"),
-        ("select", "DOI,title,author,issued,published,container-title,publisher,volume,issue,page,article-number,type,URL,ISBN"),
+        ("select", "DOI,title,author,issued,published,published-print,published-online,container-title,publisher,volume,issue,page,article-number,type,URL,ISBN"),
     ]);
     let datacite = async {
         if is_citation || value.encode_utf16().count() > 300 {
@@ -281,6 +282,71 @@ pub async fn title(clients: &Clients, value: &str) -> ProviderResult<LookupResul
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn discards_affiliation_addresses_in_mixed_author_lists() {
+        let record = csl_record(&json!({
+            "type": "journal-article",
+            "title": ["A hybrid relaxation method for solving generalized linear fractional programs"],
+            "author": [
+                {"given": "Xia", "family": "Jing"},
+                {"name": "School of Mathematics and Information Science, North Minzu University, Yinchuan 750021, China"},
+                {"given": "Yuelin", "family": "Gao"},
+                {"given": "Xiaoli", "family": "Huang"},
+                {"name": "College of Mathematics and Computer Science, Yan'an University, Yan'an 716000, China"},
+                {"name": "School of Mathematics and Statistics, Shaanxi Xueqian Normal University, Xian 710061, China"},
+                {"name": "Center for Research Transparency"}
+            ]
+        }))
+        .unwrap();
+        let authors = record.author.unwrap();
+        let names: Vec<_> = authors
+            .iter()
+            .filter_map(|author| author.family.as_deref().or(author.literal.as_deref()))
+            .collect();
+        assert_eq!(
+            names,
+            ["Jing", "Gao", "Huang", "Center for Research Transparency"]
+        );
+    }
+
+    #[test]
+    fn cross_year_article_matches_both_dates_and_cites_the_issue_year() {
+        let record = json!({
+            "type": "journal-article",
+            "title": ["I create routes through trees to help stop howler monkeys being electrocuted by power lines"],
+            "author": [{"family": "Gewin"}],
+            "volume": "637",
+            "issue": "8044",
+            "issued": {"date-parts": [[2024, 12, 20]]},
+            "published-online": {"date-parts": [[2024, 12, 20]]},
+            "published-print": {"date-parts": [[2025, 1, 2]]}
+        });
+        let item = csl_record(&record).unwrap();
+        for year in [2024, 2025] {
+            let citation = format!("Gewin. {}. Nature, {year}.", item.title);
+            let (selected, _) = rank_candidates(
+                &citation,
+                &HashSet::from([year]),
+                std::slice::from_ref(&item),
+            );
+            assert_eq!(selected.and_then(|item| item.year()), Some(2025));
+        }
+    }
+
+    #[test]
+    fn explicit_online_issue_date_takes_precedence_over_online_first() {
+        let mut record = json!({
+            "type": "journal-article",
+            "title": ["A sample article"],
+            "issued": {"date-parts": [[2024, 12]]},
+            "published-online": {"date-parts": [[2024, 12]]}
+        });
+        assert_eq!(csl_record(&record).and_then(|item| item.year()), Some(2024));
+        record["issue"] = json!("1");
+        record["journal-issue"] = json!({"published-online": {"date-parts": [[2025, 2]]}});
+        assert_eq!(csl_record(&record).and_then(|item| item.year()), Some(2025));
+    }
 
     #[test]
     fn ambiguous_titles_are_reviewed_and_full_citations_use_year_and_author() {

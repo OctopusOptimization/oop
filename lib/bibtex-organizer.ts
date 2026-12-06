@@ -208,9 +208,9 @@ export function organizeBibtex(source: string) {
     entries = new BibtexReader(source).readEntries();
   } catch (error) {
     if (!(error instanceof BibtexSyntaxError)) throw error;
-    return { kind: "error", error: `第 ${1 + lineBreaks(source.slice(0, error.offset))} 行，${error.message}` } as const;
+    return { kind: "error", reason: "syntax", error: `第 ${1 + lineBreaks(source.slice(0, error.offset))} 行，${error.message}` } as const;
   }
-  if (!entries.length) return { kind: "error", error: "没有找到可整理的 BibTeX 条目。" } as const;
+  if (!entries.length) return { kind: "error", reason: "empty", error: "没有找到可整理的 BibTeX 条目。" } as const;
 
   const newline = source.match(/\r\n|\r|\n/)?.[0] ?? "\n";
   const parts: string[] = [];

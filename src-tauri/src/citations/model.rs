@@ -13,6 +13,9 @@ static DATE: LazyLock<Regex> = LazyLock::new(|| {
 });
 static HAN: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\p{Han}").unwrap());
 static HAN_NAME: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[\p{Han}·・]+$").unwrap());
+static AFFILIATION_ADDRESS: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)\b(?:school|college|department|faculty|division|university|institute|laborator(?:y|ies)|center|centre|hospital)\b[^,]*,(?:[^,]*,)*[^,]*\b[0-9]{4,6}\b[^,]*,\s*[^,]+$").unwrap()
+});
 
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct Name {
@@ -48,6 +51,8 @@ pub struct Reference {
     pub author: Option<Vec<Name>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub issued: Option<DateParts>,
+    #[serde(skip)]
+    pub online_year: Option<u16>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub accessed: Option<DateParts>,
     #[serde(rename = "container-title", skip_serializing_if = "Option::is_none")]
@@ -198,7 +203,7 @@ pub fn name_from_string(value: &str) -> Name {
 }
 
 fn authors(value: &Value) -> Option<Vec<Name>> {
-    let names: Vec<_> = array(value)
+    let mut names: Vec<_> = array(value)
         .iter()
         .filter_map(|author| {
             let name = Name {
@@ -210,6 +215,20 @@ fn authors(value: &Value) -> Option<Vec<Name>> {
                 .then_some(name)
         })
         .collect();
+    // Some publishers deposit department addresses as corporate authors.
+    if names
+        .iter()
+        .any(|name| name.given.is_some() && name.family.is_some())
+    {
+        names.retain(|name| {
+            name.given.is_some()
+                || name.family.is_some()
+                || !name
+                    .literal
+                    .as_deref()
+                    .is_some_and(|value| AFFILIATION_ADDRESS.is_match(value))
+        });
+    }
     (!names.is_empty()).then_some(names)
 }
 
@@ -253,6 +272,21 @@ pub fn csl_record(data: &Value) -> Option<Reference> {
         "peer-review" => "review",
         value => value,
     };
+    let volume = text(&data["volume"]);
+    let issue = text(&data["issue"]);
+    let issue_data = &data["journal-issue"];
+    let issue_date = if kind == "article-journal" {
+        csl_date(&issue_data["published-print"])
+            .or_else(|| csl_date(&issue_data["published-online"]))
+            .or_else(|| match (&volume, &issue) {
+                (None, None) => None,
+                _ => csl_date(&data["published-print"]),
+            })
+    } else {
+        None
+    };
+    let online_year =
+        csl_date(&data["published-online"]).and_then(|date| date.date_parts[0].first().copied());
     let url = record_url(&data["URL"]).filter(|value| {
         doi.is_none()
             || !safe_http(value)
@@ -268,16 +302,19 @@ pub fn csl_record(data: &Value) -> Option<Reference> {
         language: language_of(&title, text(&data["language"])),
         title,
         author: authors(&data["author"]),
-        issued: ["issued", "published", "published-print", "published-online"]
-            .iter()
-            .find_map(|field| csl_date(&data[*field])),
+        issued: issue_date.or_else(|| {
+            ["issued", "published", "published-print", "published-online"]
+                .iter()
+                .find_map(|field| csl_date(&data[*field]))
+        }),
+        online_year,
         container: clean(first(&data["container-title"])),
         publisher: clean(&data["publisher"]),
         publisher_place: clean(&data["publisher-place"])
             .or_else(|| clean(&data["publisher-location"])),
         edition: text(&data["edition"]),
-        volume: text(&data["volume"]),
-        issue: text(&data["issue"]),
+        volume,
+        issue,
         page: text(&data["page"]).or_else(|| text(&data["article-number"])),
         doi,
         isbn: text(first(&data["ISBN"])),

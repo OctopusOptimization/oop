@@ -16,6 +16,7 @@
 .pane textarea[readonly] { background: var(--preview-surface); }
 .pane textarea:focus-visible { outline-offset: -2px; }
 .status, .error { margin: 0; }
+.notice { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; }
 .error { padding: 8px 12px; border-radius: 6px; color: var(--danger-ink); background: var(--danger-fill); }
 .report > .status { padding: 9px 12px; }
 .findings, .findings ul { list-style: none; margin: 0; padding: 0; }
@@ -24,12 +25,15 @@
 .findings h3[data-kind="key"] { color: var(--danger-ink); }
 .findings h3[data-kind="doi"] { color: var(--accent); }
 .findings h3[data-kind="metadata"] { color: var(--warning-ink); }
+.matchRow { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; column-gap: 4px; }
 .match {
   display: grid; grid-template-columns: minmax(80px, .62fr) minmax(0, 1.5fr) minmax(0, 1fr) auto;
-  width: 100%; align-items: baseline; gap: 5px 12px; padding: 5px 7px; border: 0; border-radius: 5px;
+  width: 100%; min-width: 0; align-items: baseline; gap: 5px 12px; padding: 5px 7px; border: 0; border-radius: 5px;
   text-align: start; color: var(--ink); background: transparent; font-size: .83rem;
 }
-.match:hover { background: var(--field); }
+.match:hover:not(:disabled) { background: var(--field); }
+.remove:global(.quiet) { min-height: 32px; font-size: .8rem; }
+.remove:global(.quiet):hover:not(:disabled) { color: var(--danger-ink); background: var(--danger-fill); }
 .match code, .matchTitle, .doi { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .match code { font-family: var(--mono); }
 .doi, .line { color: var(--muted); }

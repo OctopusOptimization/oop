@@ -3,7 +3,7 @@
   "productName": "OOP",
   "mainBinaryName": "OOP",
   "identifier": "com.researchtools.tauriprototype",
-  "version": "0.14.10",
+  "version": "0.14.11",
   "build": { "frontendDist": "../dist-tauri" },
   "app": {
     "windows": [],
