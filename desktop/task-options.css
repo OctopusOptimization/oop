@@ -1,5 +1,5 @@
 .task-option {
-  --task-option-fill: color-mix(in srgb, var(--task-option-color, var(--strong-line)) 17%, var(--surface));
+  --task-option-fill: color-mix(in srgb, var(--task-option-color, var(--strong-line)) 29%, var(--surface));
   background-color: var(--task-option-fill);
   color: var(--ink);
   box-shadow: inset 2px 0 var(--task-option-color, var(--strong-line));

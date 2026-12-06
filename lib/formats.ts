@@ -1,4 +1,5 @@
 import type { BibtexAnnotationConfig, BibtexEntry } from "@citation-js/core";
+import { compareBibtexFields } from "./bibtex-fields";
 import { normalizedTitle, yearOf, type Reference } from "./references";
 
 export const defaultFormat = { id: "bibtex", label: "BibTeX · LaTeX", short: "BibTeX", locale: "en-US" } as const;
@@ -50,15 +51,9 @@ function uniqueKeys(items: Reference[]): Reference[] {
   });
 }
 
-const bibtexFieldOrder = new Map(
-  ["title", "author", "journal", "number", "volume", "pages", "publisher"].map((field, index) => [field, index]),
-);
-
 function formatBibtex(entries: BibtexEntry[], { annotationMarker, namedAnnotationMarker }: BibtexAnnotationConfig): string {
   return entries.map(({ type, label, properties, annotations }) => {
-    const fields = Object.entries(properties).sort(([first], [second]) =>
-      (bibtexFieldOrder.get(first) ?? bibtexFieldOrder.size) - (bibtexFieldOrder.get(second) ?? bibtexFieldOrder.size),
-    );
+    const fields = Object.entries(properties).sort(([first], [second]) => compareBibtexFields(first, second));
     const lines = [`@${type}{${label},`];
     for (const [field, value] of fields) {
       lines.push(`\t${field} = {${value}},`);

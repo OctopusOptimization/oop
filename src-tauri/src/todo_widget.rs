@@ -7,9 +7,11 @@ use tauri::{
 };
 
 const LABEL: &str = "todo-widget";
+const DEFAULT_WIDTH: f64 = 380.0;
+const DEFAULT_HEIGHT: f64 = 460.0;
 const MIN_EXPANDED_WIDTH: f64 = 640.0;
-const MIN_COLLAPSED_WIDTH: f64 = 262.0;
-const MIN_HEIGHT: f64 = 380.0;
+const MIN_COLLAPSED_WIDTH: f64 = 310.0;
+const MIN_HEIGHT: f64 = 330.0;
 static OPENING: Mutex<()> = Mutex::new(());
 
 fn show(app: &AppHandle) -> tauri::Result<()> {
@@ -22,17 +24,37 @@ fn show(app: &AppHandle) -> tauri::Result<()> {
         .parse()
         .expect("valid widget URL");
     let origin = url.origin();
-    WebviewWindowBuilder::new(app, LABEL, WebviewUrl::External(url))
+    let monitor = app
+        .get_webview_window("main")
+        .and_then(|window| window.current_monitor().ok().flatten())
+        .or(app.primary_monitor()?);
+    let window = WebviewWindowBuilder::new(app, LABEL, WebviewUrl::External(url))
         .title("OOP 待办组件")
         .data_directory(app.state::<LocalData>().0.join("webview"))
-        .inner_size(780.0, 520.0)
-        .min_inner_size(MIN_EXPANDED_WIDTH, MIN_HEIGHT)
+        .inner_size(DEFAULT_WIDTH, DEFAULT_HEIGHT)
+        .min_inner_size(MIN_COLLAPSED_WIDTH, MIN_HEIGHT)
         .decorations(false)
         .skip_taskbar(true)
-        .center()
+        .transparent(true)
+        .shadow(false)
+        .maximizable(false)
+        .minimizable(false)
+        .visible(false)
         .on_navigation(move |url| url.origin() == origin && url.path() == "/todo-widget.html")
         .build()?;
-    Ok(())
+    if let Some(monitor) = monitor {
+        let area = monitor.work_area();
+        let scale = monitor.scale_factor();
+        let width = (DEFAULT_WIDTH * scale).round() as u32;
+        let height = (DEFAULT_HEIGHT * scale).round() as u32;
+        let right = (18.0 * scale).round() as u32;
+        let top = (30.0 * scale).round() as u32;
+        let x = area.position.x + area.size.width.saturating_sub(width + right) as i32;
+        let y = area.position.y + top.min(area.size.height.saturating_sub(height)) as i32;
+        window.set_position(PhysicalPosition::new(x, y))?;
+    }
+    window.show()?;
+    window.set_focus()
 }
 
 #[tauri::command]
@@ -68,8 +90,16 @@ fn resize(window: &WebviewWindow, width: f64, expanded: bool) -> tauri::Result<f
     if let Some(monitor) = monitor {
         let area = monitor.work_area();
         let left = i64::from(area.position.x);
-        let farthest = left + i64::from(area.size.width.saturating_sub(target.saturating_add(frame)));
-        let x = i64::from(position.x).clamp(left, farthest) as i32;
+        let target_outer = target.saturating_add(frame);
+        let farthest = left + i64::from(area.size.width.saturating_sub(target_outer));
+        let old_left = i64::from(position.x);
+        let on_right = old_left + i64::from(outer.width) / 2 > left + i64::from(area.size.width) / 2;
+        let anchored = if on_right {
+            old_left + i64::from(outer.width) - i64::from(target_outer)
+        } else {
+            old_left
+        };
+        let x = anchored.clamp(left, farthest) as i32;
         if x != position.x {
             window.set_position(PhysicalPosition::new(x, position.y))?;
         }
@@ -93,7 +123,7 @@ pub enum TodoEdit {
     Rename { id: String, title: String },
     SetCompleted { id: String, completed: bool },
     SetDeleted { id: String, deleted: bool },
-    SetDue { id: String, due: Option<String> },
+    SetSchedule { id: String, start: Option<String>, due: Option<String> },
     SetPriority { id: String, priority: String },
     SetStatus { id: String, status: String },
 }
@@ -115,7 +145,7 @@ pub async fn edit_widget_todo(
         },
         TodoEdit::Rename { id, title } => Change::RenameTask { id, title },
         TodoEdit::SetDeleted { id, deleted } => Change::SetTaskDeleted { id, deleted },
-        TodoEdit::SetDue { id, due } => Change::SetTaskDue { id, due },
+        TodoEdit::SetSchedule { id, start, due } => Change::SetTaskSchedule { id, start, due },
         TodoEdit::SetPriority { id, priority } => Change::SetTaskPriority { id, priority },
         TodoEdit::SetStatus { id, status } => Change::SetTaskStatus { id, status },
         TodoEdit::SetCompleted { id, completed } => Change::SetTaskStatus {

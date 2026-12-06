@@ -2,12 +2,13 @@
 
 import { type FormEvent, type PointerEvent, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import { Popover } from "@base-ui/react/popover";
-import { Check, ChevronDown, Copy, Keyboard, Minus, Pencil, Plus, Star, Trash2 } from "lucide-react";
+import { Check, ChevronDown, Copy, Keyboard, Minus, Pencil, Plus, Star, Trash2, WrapText } from "lucide-react";
 import katex from "katex";
 import type { MathfieldElement } from "mathlive";
 import { categories, formats, templates, type FormulaItem } from "./formula-library";
 import { FormulaOcrPanel } from "./formula-ocr-panel";
 import { repairRecognizedFormula } from "./formula-ocr-repair";
+import { formatLatexFragment } from "../../lib/latex-format";
 import styles from "./equation-editor.module.css";
 
 type View = "visual" | "source";
@@ -216,6 +217,7 @@ export function EquationEditor() {
   const [favoriteName, setFavoriteName] = useState<FavoriteName | null>(null);
   const [zoom, setZoom] = useState(100);
   const [notice, setNotice] = useState("");
+  const [formatUndo, setFormatUndo] = useState<{ before: string; after: string }>();
   const [fieldStatus, setFieldStatus] = useState<"loading" | "ready" | "failed">("loading");
   const sourceRef = useRef<HTMLTextAreaElement>(null);
   const visualHost = useRef<HTMLDivElement>(null);
@@ -298,6 +300,7 @@ export function EquationEditor() {
   function changeSource(next: string) {
     setSource(next);
     setNotice("");
+    setFormatUndo(undefined);
   }
 
   function focusSource(position?: number) {
@@ -319,6 +322,22 @@ export function EquationEditor() {
     setNotice("");
     if (next === "source") focusSource();
     else requestAnimationFrame(() => fieldRef.current?.focus());
+  }
+
+  function formatSource() {
+    const formatted = formatLatexFragment(source);
+    if (formatted === source) { setNotice("没有可应用的排版调整。"); return; }
+    if (formatted.length > sourceLimit) { setNotice("格式化结果超出公式长度上限。"); return; }
+    const before = renderFormula(source, mode, "html");
+    const after = renderFormula(formatted, mode, "html");
+    if (before.html && before.html !== after.html) {
+      setNotice("此公式使用特殊排版，已保留原源码。");
+      return;
+    }
+    chooseView("source");
+    setFormatUndo({ before: source, after: formatted });
+    setSource(formatted);
+    setNotice("已格式化公式源码。");
   }
 
   function insert(pattern: string) {
@@ -468,6 +487,9 @@ export function EquationEditor() {
               <option value="" disabled>{group.label}</option>
               {group.items.map(([label, latex]) => <option key={label} value={latex}>{label}</option>)}
             </select>)}
+            <button className="quiet" type="button" disabled={!source.trim()} onClick={formatSource}>
+              <WrapText size={15} aria-hidden="true" />格式化源码
+            </button>
             <button className="quiet" type="button" disabled={!source} onClick={() => { changeSource(""); focusCurrent(); }}>
               <Trash2 size={15} aria-hidden="true" />清空
             </button>
@@ -500,6 +522,11 @@ export function EquationEditor() {
             window.mathVirtualKeyboard?.show();
           }}><Keyboard size={17} aria-hidden="true" />公式键盘</button>}
           <p className={styles.notice} role="status">{notice}</p>
+          {formatUndo?.after === source && <button className="quiet" type="button" onClick={() => {
+            changeSource(formatUndo.before);
+            chooseView("source");
+            setNotice("已撤销格式化。");
+          }}>撤销格式化</button>}
         </div>
       </section>
 

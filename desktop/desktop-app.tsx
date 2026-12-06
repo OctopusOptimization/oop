@@ -11,6 +11,7 @@ import CitationStudio from "../app/page";
 import JournalsPage from "../app/journals/page";
 import LatexPage from "../app/latex/page";
 import TablesPage from "../app/tables/page";
+import FormattingPage from "../app/formatting/page";
 import { getToolPath, navigateToTool, subscribeToNavigation } from "./navigation";
 import { useProjectUpdates } from "./project-data";
 import { ResearchProjects } from "./projects";
@@ -26,6 +27,7 @@ const pages = {
   "/journals": JournalsPage,
   "/latex": LatexPage,
   "/tables": TablesPage,
+  "/formatting": FormattingPage,
 };
 
 const compactDock = window.matchMedia("(max-width: 740px), (max-height: 460px)");

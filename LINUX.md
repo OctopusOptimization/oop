@@ -6,7 +6,13 @@
 sudo apt install libwebkit2gtk-4.1-0 libayatana-appindicator3-1
 ```
 
-### 安装版
+### Ubuntu DEB 安装版
+
+在下载目录运行 `sudo apt install ./OOP-<版本>-ubuntu-amd64.deb`。APT 会处理运行依赖，安装后可按 `Super` 搜索「OOP（DEB 安装版）」打开。
+
+首次启动会为当前用户准备 `~/.local/opt/OOP-deb/OOP`，数据保存在同级的 `data`。安装新版 DEB 后，启动时会更新这里的程序，并保留 `data`。`sudo apt remove oop` 会移除系统安装和应用菜单入口，用户目录留在原位。已有便携版或 `.run` 安装版的用户可在退出 OOP 后，将其 `data` 复制到上述目录。
+
+### 用户级安装版 (.run)
 
 在下载目录运行 `bash OOP-<版本>-linux-x64-setup.run`。安装程序将 OOP 放在 `~/.local/opt/OOP`，并为当前用户添加应用菜单图标。之后按 `Super` 搜索 OOP 即可打开。安装步骤无需 `sudo`。
 
@@ -33,3 +39,5 @@ node scripts/package-tauri.mjs
 ```
 
 安装版和便携版生成在 `outputs`。首次使用截图识别时，应用会下载并校验模型。
+
+在 Ubuntu 24.04 x64 上构建 DEB 时，在上述打包命令后加 `--deb`。该选项使用 `dpkg-dev` 提供的 `dpkg-shlibdeps` 生成运行依赖。

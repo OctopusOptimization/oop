@@ -6,9 +6,11 @@ import { fileURLToPath } from "node:url";
 import { downloadOcrAsset, ocrAssets, ocrAssetPath, verifyOcrAsset } from "../app/latex/formula-ocr-assets.ts";
 
 const windows = process.platform === "win32";
+const buildDeb = process.argv.includes("--deb");
 if ((!windows && process.platform !== "linux") || process.arch !== "x64") {
   throw new Error("Build the package on an x64 Windows or Linux host.");
 }
+if (windows && buildDeb) throw new Error("Build the DEB package on x64 Ubuntu.");
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const { version, productName, mainBinaryName, plugins, bundle } = JSON.parse(await readFile(path.join(root, "src-tauri", "tauri.conf.json"), "utf8"));
@@ -78,6 +80,12 @@ if (!windows) {
     "src-tauri/icons/linux.png",
     path.join(release, `${name}-setup.run`),
   ]);
+  if (buildDeb) {
+    run(process.execPath, [
+      "scripts/package-linux-deb.mjs", portable, "src-tauri/icons/linux.png", version,
+      path.join(release, `${productName}-${version}-ubuntu-amd64.deb`),
+    ]);
+  }
   process.exit(0);
 }
 

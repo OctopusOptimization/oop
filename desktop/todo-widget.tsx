@@ -1,12 +1,12 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { Menu } from "@base-ui/react/menu";
-import { ArrowUpRight, ChevronLeft, ChevronRight, Clock3, CornerDownLeft, Ellipsis, Flag, ListTodo, PanelRightClose, PanelRightOpen, Pencil, Pin, Plus, RotateCcw, Trash2, X } from "lucide-react";
+import { ArrowUpRight, ChevronLeft, ChevronRight, Clock3, CornerDownLeft, Ellipsis, Flag, PanelRightClose, PanelRightOpen, Pencil, Pin, Plus, RotateCcw, Trash2, X } from "lucide-react";
 import { type CSSProperties, type FormEvent, type PointerEvent, type ReactNode, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { createRoot } from "react-dom/client";
 import { toast } from "sonner";
 import { Toaster } from "../components/ui/sonner";
-import { dueRange, editWidgetTodo, getProjects, isTaskOverdue, normalizeTaskDue, readProjects, refreshProjects, subscribeProjects, useProjectUpdates, type Task, type TaskOption } from "./project-data";
+import { displayTaskDue, dueRange, editWidgetTodo, getProjects, isTaskOverdue, normalizeTaskDue, readProjects, refreshProjects, subscribeProjects, taskScheduledOn, useProjectUpdates, type Task, type TaskOption } from "./project-data";
 import { observePreferences, readPreferences, writePreferences, type ColorMode } from "./settings";
 import { ColorModeMenu } from "./color-mode-menu";
 import { TaskOptionItems, taskOptionsFor, taskOptionStyle } from "./task-options";
@@ -17,10 +17,11 @@ import "./todo-widget.css";
 const weekdays = ["日", "一", "二", "三", "四", "五", "六"];
 type Panel = "list" | "schedule";
 type Draft = { title: string; panel: Panel; trigger: HTMLButtonElement; id?: string };
-type DeadlineDraft = { task: Task; panel: Panel; trigger: HTMLButtonElement; date: string; time: string };
+type ScheduleDraft = { task: Task; panel: Panel; trigger: HTMLButtonElement; start: string; due: string };
 type WidgetLayout = { split: number; scheduleVisible: boolean; width?: number; scheduleWidth?: number };
 const layoutKey = "oop.todo-widget.layout";
-const defaultWidth = 780;
+const defaultExpandedWidth = 742;
+const defaultScheduleWidth = 350;
 const defaultSplit = 0.52;
 const dividerSize = 10;
 const minListWidth = 262;
@@ -32,12 +33,12 @@ function readLayout(): WidgetLayout {
     const value = saved?.split;
     return {
       split: typeof value === "number" && value > 0 && value < 1 ? value : defaultSplit,
-      scheduleVisible: saved?.scheduleVisible !== false,
+      scheduleVisible: saved?.scheduleVisible === true,
       width: readWidth(saved?.width),
       scheduleWidth: readWidth(saved?.scheduleWidth),
     };
   } catch {
-    return { split: defaultSplit, scheduleVisible: true };
+    return { split: defaultSplit, scheduleVisible: false };
   }
 }
 
@@ -51,12 +52,23 @@ function dateAt(date: string, offset: number) {
   return day;
 }
 
-function dueLabel(due: string | null, today: string, onSchedule: boolean) {
-  if (!due) return "无截止日期";
-  const [date, time] = normalizeTaskDue(due).split("T");
-  if (onSchedule) return time;
-  if (date === today) return `今天 ${time}`;
-  return `${date.slice(0, 4) === today.slice(0, 4) ? date.slice(5) : date} ${time}`;
+function scheduleLabel(task: Task, today: string, day?: string) {
+  const [startDate, startTime] = task.start?.split("T") ?? [];
+  const [dueDate, dueTime] = task.due ? normalizeTaskDue(task.due).split("T") : [];
+  if (day) {
+    if (startDate === day && dueDate === day) return `${startTime}–${dueTime}`;
+    if (startDate === day) return `${startTime} 开始`;
+    if (dueDate === day) return `${dueTime} 截止`;
+    return "全天";
+  }
+  const shortDate = (date: string) => date === today ? "今天" : date.slice(0, 4) === today.slice(0, 4) ? date.slice(5) : date;
+  if (startDate && dueDate) {
+    if (startDate === dueDate) return `${shortDate(startDate)} ${startTime}–${dueTime}`;
+    return `${shortDate(startDate)} 至 ${shortDate(dueDate)}`;
+  }
+  if (startDate) return `${shortDate(startDate)} ${startTime} 开始`;
+  if (dueDate) return `${shortDate(dueDate)} ${dueTime} 截止`;
+  return "未安排时间";
 }
 
 function TaskSummary({ tasks }: { tasks: Task[] }) {
@@ -87,43 +99,46 @@ function TaskActions({ title, disabled, onEdit, onSetDeadline, onRemove }: {
   </Menu.Root>;
 }
 
-function DeadlineEditor({ editor, busy, today, onChange, onSave, onClose }: {
-  editor: DeadlineDraft;
+function ScheduleEditor({ editor, busy, today, onChange, onSave, onClose }: {
+  editor: ScheduleDraft;
   busy: boolean;
   today: string;
-  onChange: (draft: DeadlineDraft) => void;
+  onChange: (draft: ScheduleDraft) => void;
   onSave: () => void;
   onClose: () => void;
 }) {
   const dateInput = useRef<HTMLInputElement>(null);
+  const invalid = !!editor.start && !!editor.due && editor.start > editor.due;
+  const deadlineAt = (date: string) => `${date}T${editor.due.slice(11) || readPreferences().taskDueTime}`;
   useLayoutEffect(() => {
     const focus = requestAnimationFrame(() => dateInput.current?.focus());
     return () => cancelAnimationFrame(focus);
   }, []);
-  return <form id="widget-deadline-editor" className="todo-widget-schedule" aria-label={`设置 ${editor.task.title} 的截止时间`}
-    onSubmit={event => { event.preventDefault(); onSave(); }}
+  return <form id="widget-deadline-editor" className="todo-widget-schedule" aria-label={`设置 ${editor.task.title} 的开始和截止时间`}
+    onSubmit={event => { event.preventDefault(); if (!invalid) onSave(); }}
     onKeyDown={event => {
       if (event.key === "Escape" && !event.nativeEvent.isComposing && !busy) onClose();
     }}>
     <div className="todo-widget-deadline-fields">
-      <label>截止日期<input type="date" ref={dateInput} max="9999-12-31" value={editor.date} disabled={busy}
-        onInput={event => onChange({ ...editor, date: event.currentTarget.value })} /></label>
-      <label>时间<input type="time" aria-label="截止时间" step="60" value={editor.time} disabled={busy || !editor.date} required={!!editor.date}
-        onInput={event => onChange({ ...editor, time: event.currentTarget.value })} /></label>
+      <label>开始时间<input type="datetime-local" ref={dateInput} max="9999-12-31T23:59" step="60" value={editor.start} disabled={busy}
+        onInput={event => onChange({ ...editor, start: event.currentTarget.value })} /></label>
+      <label>截止时间<input type="datetime-local" max="9999-12-31T23:59" step="60" value={editor.due} disabled={busy}
+        onInput={event => onChange({ ...editor, due: event.currentTarget.value })} /></label>
     </div>
+    {invalid && <span className="todo-widget-validation" role="alert">开始时间不能晚于截止时间。</span>}
     <div className="todo-widget-schedule-shortcuts">
-      <button className="quiet" type="button" disabled={busy} onClick={() => onChange({ ...editor, date: today })}>今天</button>
+      <button className="quiet" type="button" disabled={busy} onClick={() => onChange({ ...editor, due: deadlineAt(today) })}>今天截止</button>
       <button className="quiet" type="button" disabled={busy} onClick={() =>
-        onChange({ ...editor, date: dueRange(dateAt(today, 1)).today })}>明天</button>
-      {editor.task.due && <button className="quiet" type="button" disabled={busy || !editor.date}
-        onClick={() => onChange({ ...editor, date: "" })}>清除</button>}
+        onChange({ ...editor, due: deadlineAt(dueRange(dateAt(today, 1)).today) })}>明天截止</button>
+      {(editor.start || editor.due) && <button className="quiet" type="button" disabled={busy}
+        onClick={() => onChange({ ...editor, start: "", due: "" })}>清除时间</button>}
       <button className="quiet todo-widget-cancel-deadline" type="button" disabled={busy} onClick={onClose}>取消</button>
-      <button className="button primary" type="submit" disabled={busy || (editor.date ? !editor.time : !editor.task.due)}>保存</button>
+      <button className="button primary" type="submit" disabled={busy || invalid}>保存</button>
     </div>
   </form>;
 }
 
-function TaskRow({ task, context, titleEditor, deadlineEditor, statusOptions, priorityOptions, onSchedule, dates, busy, completedStart,
+function TaskRow({ task, context, titleEditor, deadlineEditor, statusOptions, priorityOptions, scheduleDay, dates, busy, completedStart,
   onEdit, onSetDeadline, onRemove, onSave }: {
   task: Task;
   context: string;
@@ -131,7 +146,7 @@ function TaskRow({ task, context, titleEditor, deadlineEditor, statusOptions, pr
   deadlineEditor: ReactNode;
   statusOptions: TaskOption[];
   priorityOptions: TaskOption[];
-  onSchedule: boolean;
+  scheduleDay?: string;
   dates: ReturnType<typeof dueRange>;
   busy: boolean;
   completedStart: boolean;
@@ -140,8 +155,9 @@ function TaskRow({ task, context, titleEditor, deadlineEditor, statusOptions, pr
   onRemove: (task: Task) => void;
   onSave: (edit: Parameters<typeof editWidgetTodo>[0]) => void;
 }) {
-  const overdue = isTaskOverdue(task, dates.now);
+  const overdue = (!scheduleDay || task.due?.slice(0, 10) === scheduleDay) && isTaskOverdue(task, dates.now);
   const completed = task.status === "done";
+  const timeDetails = [task.start && `开始 ${displayTaskDue(task.start)}`, task.due && `截止 ${displayTaskDue(task.due)}`].filter(Boolean).join(" · ");
   return <li className="todo-widget-task" data-completed={completed} data-completed-start={completedStart}>
     <input type="checkbox" className="todo-widget-complete" aria-label={`完成 ${task.title}`}
       title={completed ? "恢复为待办" : "标记完成"} checked={completed} disabled={busy}
@@ -158,26 +174,26 @@ function TaskRow({ task, context, titleEditor, deadlineEditor, statusOptions, pr
     <TaskActions title={task.title} disabled={busy} onEdit={onEdit} onSetDeadline={onSetDeadline} onRemove={() => onRemove(task)} />
     <div className="todo-widget-meta">
       <div className="todo-widget-flags">
-        <span className="todo-widget-option" style={taskOptionStyle(statusOptions.find(option => option.id === task.status))}>
+        <span className="todo-widget-option todo-widget-status" style={taskOptionStyle(statusOptions.find(option => option.id === task.status))}>
           <i aria-hidden="true" />
           <select aria-label={`${task.title} 的状态`} title="修改状态" value={task.status} disabled={busy}
             onChange={event => onSave({ kind: "setStatus", id: task.id, status: event.target.value })}>
             <TaskOptionItems options={statusOptions} />
           </select>
         </span>
-        <span className="todo-widget-option" style={taskOptionStyle(priorityOptions.find(option => option.id === task.priority))}>
-          <Flag size={12} strokeWidth={1.8} aria-hidden="true" />
+        <span className="todo-widget-option todo-widget-priority" style={taskOptionStyle(priorityOptions.find(option => option.id === task.priority))}>
+          <Flag size={13} strokeWidth={2} aria-hidden="true" />
           <select aria-label={`${task.title} 的优先级`} title="修改优先级" value={task.priority} disabled={busy}
             onChange={event => onSave({ kind: "setPriority", id: task.id, priority: event.target.value })}>
             <TaskOptionItems options={priorityOptions} />
           </select>
         </span>
       </div>
-      <button type="button" className="todo-widget-due" data-overdue={overdue} data-scheduled={!!task.due}
-        title="修改截止时间" aria-label={`安排 ${task.title}`} aria-expanded={!!deadlineEditor}
+      <button type="button" className="todo-widget-due" data-overdue={overdue} data-scheduled={!!(task.start || task.due)}
+        title={timeDetails || "设置开始和截止时间"} aria-label={`安排 ${task.title}`} aria-expanded={!!deadlineEditor}
         aria-controls={deadlineEditor ? "widget-deadline-editor" : undefined} disabled={busy}
         onClick={event => onSetDeadline(event.currentTarget)}>
-        {overdue && "逾期 · "}{dueLabel(task.due, dates.today, onSchedule)}
+        {overdue && "逾期 · "}{scheduleLabel(task, dates.today, scheduleDay)}
       </button>
     </div>
     {context && <span className="todo-widget-context" title={context}>{context}</span>}
@@ -203,7 +219,7 @@ function Widget() {
   const saving = useRef(false);
   const [draft, setDraft] = useState<Draft>();
   const [calendarDate, setCalendarDate] = useState(() => dueRange(new Date()).today);
-  const [scheduling, setScheduling] = useState<DeadlineDraft>();
+  const [scheduling, setScheduling] = useState<ScheduleDraft>();
   const [validation, setValidation] = useState("");
   const composeInput = useRef<HTMLInputElement>(null);
   const native = isTauri();
@@ -211,11 +227,11 @@ function Widget() {
 
   useLayoutEffect(() => {
     if (!native) return;
-    const { width, split, scheduleVisible } = initialLayout.current;
-    if (scheduleVisible && width === undefined) return;
+    const { width, scheduleVisible } = initialLayout.current;
+    if (!scheduleVisible && width === undefined) return;
     void invoke("resize_todo_widget", {
       expanded: scheduleVisible,
-      width: width ?? (defaultWidth - dividerSize) * split,
+      width: width ?? defaultExpandedWidth,
     }).catch(() => toast.error("无法恢复组件窗口大小。"));
   }, [native]);
 
@@ -271,20 +287,21 @@ function Widget() {
       return;
     }
 
+    const frameWidth = Math.max(0, window.innerWidth - columnWidth);
     const listWidth = expanded ? columnWidth : (columnWidth - dividerSize) * split;
-    const scheduleWidth = expanded ? layout.scheduleWidth ?? (defaultWidth - dividerSize) * (1 - layout.split)
+    const scheduleWidth = expanded ? layout.scheduleWidth ?? defaultScheduleWidth
       : columnWidth - listWidth - dividerSize;
     setResizingTo(expanded);
     try {
       const width = await invoke<number>("resize_todo_widget", {
-        width: expanded ? listWidth + dividerSize + scheduleWidth : listWidth,
+        width: frameWidth + listWidth + (expanded ? dividerSize + scheduleWidth : 0),
         expanded,
       });
       setLayout({
         width,
         scheduleWidth,
         scheduleVisible: expanded,
-        split: expanded ? listWidth / Math.max(width - dividerSize, listWidth + minScheduleWidth) : split,
+        split: expanded ? listWidth / Math.max(width - frameWidth - dividerSize, listWidth + minScheduleWidth) : split,
       });
     } catch {
       toast.error("无法调整组件窗口大小。");
@@ -399,9 +416,10 @@ function Widget() {
       closeDeadline();
       return;
     }
-    const [date, time] = task.due ? normalizeTaskDue(task.due).split("T") : [dates.today, readPreferences().taskDueTime];
+    const start = task.start ?? "";
+    const due = task.due ? normalizeTaskDue(task.due) : start ? "" : `${dates.today}T${readPreferences().taskDueTime}`;
     setDraft(undefined);
-    setScheduling({ task, panel, date, time, trigger });
+    setScheduling({ task, panel, start, due, trigger });
   }
 
   function closeDeadline() {
@@ -411,11 +429,13 @@ function Widget() {
 
   async function schedule() {
     if (!scheduling) return;
-    const { task, date, time } = scheduling;
-    if (await save({ kind: "setDue", id: task.id, due: date ? `${date}T${time}` : null })) {
+    const { task, start, due } = scheduling;
+    const times = { start: start || null, due: due || null };
+    if (await save({ kind: "setSchedule", id: task.id, ...times })) {
       closeDeadline();
-      if (date) setCalendarDate(date);
-      toast.success(date ? "已更新截止时间。" : "已清除截止时间。");
+      const first = (start || due).slice(0, 10);
+      if (first && !taskScheduledOn(times, calendarDate)) setCalendarDate(first);
+      toast.success(first ? "已更新时间安排。" : "已清除时间安排。");
     }
   }
 
@@ -435,13 +455,7 @@ function Widget() {
   const priorityOptions = taskOptionsFor(workspace, "priority");
   const tasks = (workspace?.tasks ?? []).filter(task => task.projectId === null || projects.get(task.projectId)?.archived === false)
     .sort((a, b) => Number(a.status === "done") - Number(b.status === "done"));
-  const scheduled = tasks.filter(task => task.due?.slice(0, 10) === calendarDate);
-  const scheduledCounts = new Map<string, number>();
-  for (const task of tasks) {
-    if (!task.due || task.status === "done") continue;
-    const date = task.due.slice(0, 10);
-    scheduledCounts.set(date, (scheduledCounts.get(date) ?? 0) + 1);
-  }
+  const scheduled = tasks.filter(task => taskScheduledOn(task, calendarDate));
   const monday = (dateAt(calendarDate, 0).getDay() + 6) % 7;
   const week = Array.from({ length: 7 }, (_, i) => dateAt(calendarDate, i - monday));
 
@@ -454,10 +468,10 @@ function Widget() {
       const project = task.projectId && projects.get(task.projectId)?.name;
       const context = panel === "list" ? [list, project].filter(Boolean).join(" · ") : "";
       const editingDeadline = scheduling?.task.id === task.id && scheduling.panel === panel;
-      return <TaskRow key={task.id} task={task} context={context} dates={dates} busy={busy} onSchedule={panel === "schedule"}
+      return <TaskRow key={task.id} task={task} context={context} dates={dates} busy={busy} scheduleDay={panel === "schedule" ? calendarDate : undefined}
         completedStart={firstCompleted === task.id} statusOptions={statusOptions} priorityOptions={priorityOptions}
         titleEditor={draft?.id === task.id && draft.panel === panel ? composer(draft) : null}
-        deadlineEditor={editingDeadline && <DeadlineEditor editor={scheduling} busy={busy} today={dates.today}
+        deadlineEditor={editingDeadline && <ScheduleEditor editor={scheduling} busy={busy} today={dates.today}
           onChange={setScheduling} onSave={() => void schedule()} onClose={closeDeadline} />}
         onEdit={trigger => openComposer(panel, trigger, task)}
         onSetDeadline={trigger => openDeadline(task, panel, trigger)}
@@ -501,7 +515,7 @@ function Widget() {
 
   return <main className="todo-widget" data-schedule={scheduleVisible}>
     <header className="todo-widget-head" data-tauri-drag-region>
-      <h1 data-tauri-drag-region><ListTodo size={16} aria-hidden="true" /> 待办</h1>
+      <div className="todo-widget-grip" data-tauri-drag-region aria-hidden="true"><span /></div>
       <div className="todo-widget-actions">
         <ColorModeMenu value={colorMode} onChange={changeColorMode} />
         <button className="quiet icon-only" type="button" aria-label="最近删除" title="最近删除" aria-pressed={showTrash}
@@ -514,10 +528,10 @@ function Widget() {
           <button className="quiet icon-only" type="button" aria-label="打开待办页面" title="打开待办页面" onClick={() => {
             void invoke("open_todos_in_main").catch(() => toast.error("无法打开待办页面。"));
           }}><ArrowUpRight size={16} aria-hidden="true" /></button>
-          <button className="quiet icon-only" type="button" aria-label="窗口置顶" title={pinned ? "取消置顶" : "窗口置顶"}
+          <button className="quiet icon-only" type="button" aria-label="组件置顶" title={pinned ? "取消置顶" : "组件置顶"}
             aria-pressed={pinned} onClick={() => void pin()}><Pin size={15} aria-hidden="true" /></button>
-          <button className="quiet icon-only" type="button" aria-label="关闭桌面组件" title="关闭桌面组件"
-            onClick={() => void getCurrentWindow().close().catch(() => toast.error("无法关闭组件。"))}><X size={17} aria-hidden="true" /></button>
+          <button className="quiet icon-only" type="button" aria-label="隐藏桌面组件" title="隐藏桌面组件"
+            onClick={() => void getCurrentWindow().hide().catch(() => toast.error("无法隐藏组件。"))}><X size={16} aria-hidden="true" /></button>
         </>}
       </div>
     </header>
@@ -527,7 +541,7 @@ function Widget() {
       <section id="widget-list-panel" className="todo-widget-panel" aria-labelledby="widget-list-heading">
         <div className="todo-widget-list-head">
           <div className="todo-widget-list-title">
-            <h2 id="widget-list-heading">{showTrash ? "最近删除" : "所有待办"}</h2>
+            <h1 id="widget-list-heading">{showTrash ? "最近删除" : scheduleVisible ? "所有待办" : "待办"}</h1>
             <button className="quiet icon-only todo-widget-schedule-toggle" type="button" aria-controls="widget-schedule-panel"
               aria-expanded={layout.scheduleVisible} aria-label={layout.scheduleVisible ? "收起日程" : "展开日程"}
               title={layout.scheduleVisible ? "收起日程" : "展开日程"} disabled={resizingTo !== undefined || columnWidth === 0}
@@ -592,7 +606,7 @@ function Widget() {
           <div className="todo-widget-week" role="group" aria-label={`${calendarDate.slice(0, 4)} 年 ${Number(calendarDate.slice(5, 7))} 月`}>
             {week.map(day => {
               const date = dueRange(day).today;
-              const count = scheduledCounts.get(date) ?? 0;
+              const count = tasks.reduce((total, task) => total + Number(task.status !== "done" && taskScheduledOn(task, date)), 0);
               return <button key={date} type="button" aria-label={`${date}${count > 0 ? `，${count} 项待完成` : ""}`}
                 aria-current={date === dates.today ? "date" : undefined} aria-pressed={date === calendarDate} onClick={() => setCalendarDate(date)}>
                 <span>{weekdays[day.getDay()]}</span><strong>{day.getDate()}</strong>

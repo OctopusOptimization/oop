@@ -152,6 +152,8 @@ pub async fn save_text_export(
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
         || !(name == "table.tex"
             || name == "references.bib"
+            || name == "references-formatted.bib"
+            || name == "latex-formatted.tex"
             || (name.starts_with("references-") && name.ends_with(".txt")))
         || text.len() > 32_000_000
     {

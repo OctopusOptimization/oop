@@ -1,24 +1,35 @@
 html[data-todo-widget] {
   --oop-right-inset: 0px;
   --oop-bottom-inset: 0px;
+  --widget-gutter: 9px;
 }
+html[data-todo-widget], html[data-todo-widget] body { background: transparent; overflow: hidden; }
+html[data-todo-widget] #root { height: 100dvh; padding: var(--widget-gutter); }
 .todo-widget {
   display: flex;
   flex-direction: column;
-  height: 100dvh;
+  height: 100%;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 17px;
+  background: var(--surface);
+  box-shadow: 0 3px 8px rgb(0 0 0 / .16);
 }
 .todo-widget-head {
   display: flex;
+  flex: none;
   align-items: center;
   justify-content: space-between;
-  min-height: var(--oop-titlebar-height);
-  padding-inline: 12px 6px;
+  min-height: 36px;
+  padding: 4px 8px 0 15px;
+  user-select: none;
 }
-.todo-widget-head { flex: none; border-bottom: 1px solid var(--line); user-select: none; }
-.todo-widget h1 { display: flex; align-items: center; gap: 8px; margin: 0; font-size: .97rem; }
-.todo-widget h1 svg { color: var(--accent); pointer-events: none; }
-.todo-widget-actions { display: flex; }
+.todo-widget-grip { display: flex; flex: 1; align-items: center; align-self: stretch; cursor: grab; }
+.todo-widget-grip:active { cursor: grabbing; }
+.todo-widget-grip span { width: 24px; height: 4px; border-radius: 4px; background: var(--strong-line); pointer-events: none; }
+.todo-widget-actions { display: flex; gap: 2px; }
 .todo-widget .quiet { min-height: 32px; }
+.todo-widget-actions .quiet { min-width: 28px; min-height: 28px; padding: 4px; }
 .todo-widget-actions [aria-pressed="true"], .todo-widget-add[aria-expanded="true"] { color: var(--accent); background: var(--accent-light); }
 .todo-widget-columns { display: grid; flex: 1; min-height: 0; grid-template-columns: minmax(0, 1fr); }
 .todo-widget-columns[data-schedule="true"] {
@@ -28,15 +39,16 @@ html[data-todo-widget] {
 .todo-widget-panel[hidden] { display: none; }
 .todo-widget-divider { position: relative; cursor: col-resize; touch-action: none; }
 .todo-widget-divider::before, .todo-widget-divider::after { content: ""; position: absolute; inset-inline-start: 50%; translate: -50% 0; }
-.todo-widget-divider::before { inset-block: 0; width: 1px; background: var(--line); }
+.todo-widget-divider::before { inset-block: 11px; width: 1px; background: var(--line); }
 .todo-widget-divider::after { inset-block-start: calc(50% - 13px); width: 4px; height: 26px; border-radius: 3px; background: var(--strong-line); }
 .todo-widget-divider:is(:hover, :focus-visible), .todo-widget-columns[data-resizing="true"] .todo-widget-divider { background: var(--accent-light); }
 .todo-widget-divider:is(:hover, :focus-visible)::after, .todo-widget-columns[data-resizing="true"] .todo-widget-divider::after { background: var(--accent); }
 .todo-widget-divider:focus-visible { outline-offset: -2px; }
 .todo-widget-columns[data-resizing="true"] { cursor: col-resize; user-select: none; }
 .todo-widget-list-head, .todo-widget-day { display: flex; flex: none; justify-content: space-between; align-items: center; gap: 8px; }
-.todo-widget-list-head { min-height: 49px; padding: 7px 14px; }
-.todo-widget-list-head h2 { margin: 0; font-size: .95rem; white-space: nowrap; }
+.todo-widget-list-head { min-height: 48px; padding: 4px 14px 6px; }
+.todo-widget-list-head :is(h1, h2) { margin: 0; color: var(--ink); font-size: 1.05rem; letter-spacing: -.02em; white-space: nowrap; }
+.todo-widget-list-head h1 { font-size: 1.16rem; }
 .todo-widget-list-title { display: flex; align-items: center; gap: 6px; }
 .todo-widget-pane-actions { display: flex; align-items: center; gap: 4px; text-align: end; }
 .todo-widget .todo-widget-add { min-width: 30px; min-height: 30px; padding: 3px; }
@@ -55,7 +67,7 @@ html[data-todo-widget] {
 .todo-widget-week [aria-pressed="true"] { border-color: var(--accent); color: var(--ink); }
 .todo-widget-day { margin: 1px 14px 7px; font-size: .81rem; font-weight: 650; }
 .todo-widget-day span { font-weight: 400; }
-.todo-widget-content { flex: 1 1 auto; min-height: 0; overflow: auto; margin: 0 12px 8px; padding-inline: 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); overscroll-behavior: contain; }
+.todo-widget-content { flex: 1 1 auto; min-height: 0; overflow: auto; margin: 0 12px 12px; padding-inline: 2px; border-top: 1px solid var(--line); overscroll-behavior: contain; }
 .todo-widget-content ul { margin: 0; padding: 0; list-style: none; }
 .todo-widget-content li { display: flex; align-items: center; min-height: 54px; padding-block: 4px; gap: 8px; }
 .todo-widget-content li + li { border-top: 1px solid var(--line); }
@@ -89,20 +101,35 @@ html[data-todo-widget] {
   display: flex; grid-column: 2 / -1; flex-wrap: wrap; align-items: center; gap: 3px 8px;
   min-width: 0; font-size: .76rem;
 }
-.todo-widget-flags { display: flex; flex-wrap: wrap; gap: 2px 8px; min-width: 0; }
-.todo-widget-option { display: inline-grid; max-width: 100%; min-width: 0; position: relative; }
-.todo-widget-option > :is(i, svg) {
-  position: absolute; inset-inline-start: 3px; top: 50%; translate: 0 -50%;
-  color: var(--task-option-color, var(--soft)); pointer-events: none;
+.todo-widget-flags { display: flex; flex-wrap: wrap; gap: 4px 7px; min-width: 0; }
+.todo-widget-option {
+  --widget-option-accent: var(--task-option-color, var(--soft));
+  display: inline-grid; max-width: 100%; min-width: 0; position: relative;
 }
-.todo-widget-option > i { width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+.todo-widget-option > :is(i, svg) {
+  position: absolute; top: 50%; translate: 0 -50%; pointer-events: none;
+  color: color-mix(in srgb, var(--widget-option-accent) 87%, var(--ink));
+}
+.todo-widget-status > i { inset-inline-start: 8px; width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
+.todo-widget-priority > svg { inset-inline-start: 6px; }
 .todo-widget-option select {
-  appearance: none; field-sizing: content; min-width: 0; max-width: 145px; min-height: 22px; padding: 0 5px 0 17px;
-  border: 0; border-radius: 4px; color: var(--muted); background: transparent;
-  font: inherit; text-overflow: ellipsis;
+  appearance: none; field-sizing: content; min-width: 0; max-width: 145px; min-height: 23px;
+  padding-block: 0; padding-inline: 22px 8px; border: 1px solid transparent;
+  color: var(--ink); background-color: transparent; font: inherit; font-weight: 600; text-overflow: ellipsis;
+}
+.todo-widget-status select {
+  border-radius: 999px;
+  background-color: color-mix(in srgb, var(--widget-option-accent) 36%, var(--surface));
+}
+.todo-widget-priority select {
+  background-color: color-mix(in srgb, var(--widget-option-accent) 21%, var(--surface));
+  border-color: color-mix(in srgb, var(--widget-option-accent) 81%, var(--line));
+  border-radius: 5px;
 }
 .todo-widget-option select option { background: var(--surface); color: var(--ink); }
-.todo-widget-option select:hover:not(:disabled) { cursor: pointer; background: var(--field); color: var(--ink); }
+.todo-widget-option select:hover:not(:disabled) { cursor: pointer; }
+.todo-widget-status select:hover:not(:disabled) { background-color: color-mix(in srgb, var(--widget-option-accent) 44%, var(--surface)); }
+.todo-widget-priority select:hover:not(:disabled) { background-color: color-mix(in srgb, var(--widget-option-accent) 30%, var(--surface)); }
 .todo-widget-due {
   flex: none; margin-inline-start: auto; padding: 1px 4px; border: 0; border-radius: 4px; background: transparent;
   color: var(--muted); font: inherit; font-variant-numeric: tabular-nums; white-space: nowrap;
@@ -124,7 +151,7 @@ html[data-todo-widget] {
   grid-column: 1 / -1; min-width: 0; margin-block-start: 5px; padding: 8px;
   border: 1px solid var(--line); border-radius: var(--control-radius); background: var(--field);
 }
-.todo-widget-deadline-fields { display: grid; grid-template-columns: minmax(0, 1.24fr) minmax(0, 1fr); gap: 6px; }
+.todo-widget-deadline-fields { display: grid; gap: 6px; }
 .todo-widget-deadline-fields label { display: grid; min-width: 0; gap: 3px; color: var(--muted); font-size: .75rem; }
 .todo-widget-deadline-fields input {
   width: 100%; min-width: 0; min-height: 32px; padding: 3px 5px; border: 1px solid var(--strong-line); border-radius: var(--control-radius);

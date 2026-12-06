@@ -6,6 +6,7 @@ import { checklistLimit, QuickTaskStep } from "./task-checklist";
 
 export const taskColumns = [
   { id: "status", label: "状态", width: 91, minWidth: 85 },
+  { id: "start", label: "开始时间", width: 144, minWidth: 88 },
   { id: "due", label: "截止时间", width: 144, minWidth: 88 },
   { id: "priority", label: "优先级", width: 76, minWidth: 64 },
   { id: "source", label: "来源", width: 104, minWidth: 64 },
@@ -28,7 +29,7 @@ export type TaskTableOptions = {
 };
 
 const tableOptionsKey = "oop.task-table-options";
-const defaults: TaskTableOptions = { groupBy: "due", sort: "due", columns: ["status", "due", "priority", "source"], widths: {} };
+const defaults: TaskTableOptions = { groupBy: "due", sort: "due", columns: ["status", "start", "due", "priority", "source"], widths: {} };
 
 function clampWidth(width: number, minimum: number, maximum = maxColumnWidth) {
   return Math.min(maximum, Math.max(minimum, Math.round(width)));
@@ -182,6 +183,7 @@ export function TaskTable({ groups, columns, widths, onResize, projects, listNam
         aria-label={task.title + " 的状态"} onChange={event => setStatus(task, event.target.value)}>
         <TaskOptionItems options={statusOptions} />
       </select>;
+      case "start": return task.start ? <time dateTime={task.start} title={displayTaskDue(task.start)}>{displayTaskDue(task.start)}</time> : "—";
       case "due": return task.due ? <time dateTime={normalizeTaskDue(task.due)} title={displayTaskDue(task.due)}
         data-overdue={isTaskOverdue(task, now)}>{displayTaskDue(task.due)}</time> : "—";
       case "priority": {

@@ -23,7 +23,7 @@ type Editor = { kind: "project"; project?: Project } | {
   kind: "task"; projectId: string | null; projectName?: string; task?: Task;
   origin?: { id: string; excerpt: string }; placement?: TaskPlacement;
 };
-const blankTask: TaskInput = { title: "", description: "", status: "todo", priority: "normal", due: null };
+const blankTask: TaskInput = { title: "", description: "", status: "todo", priority: "normal", start: null, due: null };
 const emptyTasks: Task[] = [];
 
 function indexWorkspace() {
@@ -89,8 +89,8 @@ function EditDialog({ form, close, save, removeTask, docked = false, cancel = cl
   const [taskPriority, setTaskPriority] = useState(task?.priority ?? "normal");
   const statusOption = statusOptions.find(option => option.id === taskStatus) ?? statusOptions.find(option => option.id === "inProgress");
   const priorityOption = priorityOptions.find(option => option.id === taskPriority) ?? priorityOptions.find(option => option.id === "normal");
-  const [dueDate, setDueDate] = useState(() => form.kind === "task" && !form.task
-    ? dueRange(new Date()).today : task?.due?.slice(0, 10) ?? "");
+  const [initialDue] = useState(() => form.kind === "task" && !form.task
+    ? `${dueRange(new Date()).today}T${taskDefaultDueTime}` : task?.due ? normalizeTaskDue(task.due) : "");
   const project = form.kind === "project" ? form.project : undefined;
   const label = form.kind === "project" ? (project ? "编辑项目" : "新建项目") : (form.task ? "待办详情" : "新建待办");
   const focusTaskName = form.kind === "task" && !form.task;
@@ -129,9 +129,11 @@ function EditDialog({ form, close, save, removeTask, docked = false, cancel = cl
     } else {
       const title = field("name");
       if (!title) return setError("请输入待办标题。");
-      const date = field("due");
+      const start = field("start") || null;
+      const due = field("due") || null;
+      if (start && due && start > due) return setError("开始时间不能晚于截止时间。");
       const input: TaskInput = {
-        title, description, due: date ? `${date}T${field("dueTime") || taskDefaultDueTime}` : null,
+        title, description, start, due,
         status: field("status"), priority: field("priority"),
         checklist: readTaskChecklist(fields),
       };
@@ -184,9 +186,8 @@ function EditDialog({ form, close, save, removeTask, docked = false, cancel = cl
           <label>优先级<select name="priority" className="task-option" style={taskOptionStyle(priorityOption)} value={priorityOption?.id ?? "normal"}
             onChange={event => setTaskPriority(event.target.value)}><TaskOptionItems options={priorityOptions} /></select></label>
           <div className="research-deadline-fields">
-            <label>截止日期<input name="due" type="date" value={dueDate} max="9999-12-31" onInput={event => setDueDate(event.currentTarget.value)} /></label>
-            <label>截止时间<input name="dueTime" type="time" step="60" disabled={!dueDate}
-              defaultValue={task.due ? normalizeTaskDue(task.due).slice(11) : taskDefaultDueTime} /></label>
+            <label>开始时间<input name="start" type="datetime-local" max="9999-12-31T23:59" step="60" defaultValue={task.start ?? ""} /></label>
+            <label>截止时间<input name="due" type="datetime-local" max="9999-12-31T23:59" step="60" defaultValue={initialDue} /></label>
           </div>
         </div>}
         <label>{task ? "待办说明" : "描述"}<textarea name="description" rows={task ? 3 : 4} maxLength={4000}
@@ -252,7 +253,8 @@ function TaskRow({ task, project, disabled, now, showProject, statusOptions, pri
     </div>
     <div className="research-task-meta">
       {priority && <span className="task-priority task-option" style={taskOptionStyle(priority)}>{priority.name}</span>}
-      {task.due && <time dateTime={normalizeTaskDue(task.due)} data-overdue={isTaskOverdue(task, now)}>{displayTaskDue(task.due)}</time>}
+      {task.start && <time dateTime={task.start}>开始 {displayTaskDue(task.start)}</time>}
+      {task.due && <time dateTime={normalizeTaskDue(task.due)} data-overdue={isTaskOverdue(task, now)}>截止 {displayTaskDue(task.due)}</time>}
       <select className="task-status task-option" style={taskOptionStyle(statusOptions.find(option => option.id === task.status))}
         aria-label={task.title + " 的状态"} value={task.status} disabled={disabled || project?.archived}
         onChange={event => setStatus(event.target.value)}>
@@ -662,8 +664,8 @@ export function ResearchProjects({ projectId, allTasks, documents, documentId, p
   }
 
   function saveChecklist(task: Task, checklist: Task["checklist"]) {
-    const { title, description, due, status, priority } = task;
-    return save({ type: "editTask", id: task.id, task: { title, description, due, status, priority, checklist } });
+    const { title, description, start, due, status, priority } = task;
+    return save({ type: "editTask", id: task.id, task: { title, description, start, due, status, priority, checklist } });
   }
 
   function setStep(task: Task, index: number) {

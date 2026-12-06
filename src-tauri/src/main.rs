@@ -50,7 +50,7 @@ async fn frontend(State(app): State<AppHandle>, request: Request) -> Response {
         .await;
     }
     let entry = match path {
-        "/" | "/journals" | "/journals/" | "/latex" | "/latex/" | "/tables" | "/tables/"
+        "/" | "/journals" | "/journals/" | "/latex" | "/latex/" | "/tables" | "/tables/" | "/formatting" | "/formatting/"
         | "/settings" | "/settings/" | "/projects" | "/projects/" | "/tasks" | "/tasks/" => {
             "index.html"
         }

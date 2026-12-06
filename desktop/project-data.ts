@@ -16,6 +16,7 @@ export type TaskInput = {
   description: string;
   status: Status;
   priority: TaskPriority;
+  start: string | null;
   due: string | null;
   checklist?: TaskStep[];
 };
@@ -91,7 +92,7 @@ type WidgetTodoEdit = { kind: "capture"; title: string; due?: string }
   | { kind: "rename"; id: string; title: string }
   | { kind: "setCompleted"; id: string; completed: boolean }
   | { kind: "setDeleted"; id: string; deleted: boolean }
-  | { kind: "setDue"; id: string; due: string | null }
+  | { kind: "setSchedule"; id: string; start: string | null; due: string | null }
   | { kind: "setStatus"; id: string; status: Status }
   | { kind: "setPriority"; id: string; priority: TaskPriority };
 
@@ -121,6 +122,14 @@ export function normalizeTaskDue(due: string) {
 
 export function displayTaskDue(due: string) {
   return normalizeTaskDue(due).replace("T", " ");
+}
+
+export function taskScheduledOn(task: Pick<Task, "start" | "due">, day: string) {
+  const start = task.start?.slice(0, 10);
+  const end = task.due?.slice(0, 10);
+  const first = start ?? end;
+  const last = end ?? start;
+  return first !== undefined && last !== undefined && first <= day && day <= last;
 }
 
 export function isTaskOverdue(task: TaskInput, now: string) {

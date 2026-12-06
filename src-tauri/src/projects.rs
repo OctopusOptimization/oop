@@ -20,6 +20,10 @@ const MIGRATION_8: &str = include_str!("projects-v8.sql");
 const MIGRATION_9: &str = include_str!("projects-v9.sql");
 const MIGRATION_10: &str = include_str!("projects-v10.sql");
 const MIGRATION_11: &str = include_str!("projects-v11.sql");
+const MIGRATIONS: [&str; 12] = [
+    MIGRATION_1, MIGRATION_2, MIGRATION_3, MIGRATION_4, MIGRATION_5, MIGRATION_6, MIGRATION_7, MIGRATION_8,
+    MIGRATION_9, MIGRATION_10, MIGRATION_11, include_str!("projects-v12.sql"),
+];
 const DATABASE_ERROR: &str = "无法读写项目数据库，请检查安装目录权限后重试。";
 const PROJECT_ID: &str = "lower(hex(randomblob(16)))";
 const DEFAULT_TASK_GROUP: &str = "默认分组";
@@ -63,19 +67,15 @@ impl Projects {
         let version: u32 = db
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .map_err(|_| DATABASE_ERROR)?;
-        let migrations = [
-            MIGRATION_1, MIGRATION_2, MIGRATION_3, MIGRATION_4, MIGRATION_5, MIGRATION_6, MIGRATION_7, MIGRATION_8,
-            MIGRATION_9, MIGRATION_10, MIGRATION_11,
-        ];
-        if version as usize > migrations.len() {
+        if version as usize > MIGRATIONS.len() {
             return Err("项目数据库由较新版本的 OOP 创建，请用新版打开。");
         }
-        if (version as usize) < migrations.len() {
+        if (version as usize) < MIGRATIONS.len() {
             let tx = db.transaction().map_err(|_| DATABASE_ERROR)?;
-            for sql in &migrations[version as usize..] {
+            for sql in &MIGRATIONS[version as usize..] {
                 tx.execute_batch(sql).map_err(|_| DATABASE_ERROR)?;
             }
-            tx.pragma_update(None, "user_version", migrations.len() as u32)
+            tx.pragma_update(None, "user_version", MIGRATIONS.len() as u32)
                 .map_err(|_| DATABASE_ERROR)?;
             tx.commit().map_err(|_| DATABASE_ERROR)?;
         }
@@ -101,6 +101,7 @@ struct Task {
     description: String,
     status: String,
     priority: String,
+    start: Option<String>,
     due: Option<String>,
     document_id: Option<String>,
     excerpt: String,
@@ -195,6 +196,7 @@ struct TaskOption {
 pub struct TaskInput {
     title: String,
     description: String,
+    start: Option<String>,
     due: Option<String>,
     status: String,
     priority: String,
@@ -206,6 +208,7 @@ impl TaskInput {
         Self {
             title,
             description: String::new(),
+            start: None,
             due,
             status: "todo".to_owned(),
             priority: "normal".to_owned(),
@@ -287,7 +290,7 @@ pub enum Change {
         title: String,
     },
     SetTaskDeleted { id: String, deleted: bool },
-    SetTaskDue { id: String, due: Option<String> },
+    SetTaskSchedule { id: String, start: Option<String>, due: Option<String> },
     SetTaskPriority { id: String, priority: String },
     SaveTaskOption { field: TaskField, id: Option<String>, name: String, color: String },
     DeleteTaskOption { field: TaskField, id: String },
@@ -313,7 +316,7 @@ fn read_workspace(db: &Connection) -> rusqlite::Result<Workspace> {
         .collect::<rusqlite::Result<Vec<_>>>()?;
     let mut tasks = db.prepare("SELECT id, project_id, title, description, COALESCE(status_option_id, status),
         COALESCE(priority_option_id, priority), due,
-        document_id, excerpt, checklist, created_at, updated_at, task_list_id, task_group_id FROM project_tasks
+        document_id, excerpt, checklist, created_at, updated_at, task_list_id, task_group_id, start_at FROM project_tasks
         WHERE deleted_at IS NULL
         ORDER BY due IS NULL, due, CASE WHEN priority = 'high' THEN 0 WHEN priority_option_id IS NOT NULL THEN 1
             WHEN priority = 'normal' THEN 2 ELSE 3 END, created_at DESC, id")?;
@@ -330,6 +333,7 @@ fn read_workspace(db: &Connection) -> rusqlite::Result<Workspace> {
                 description: row.get(3)?,
                 status: row.get(4)?,
                 priority: row.get(5)?,
+                start: row.get(14)?,
                 due: row.get(6)?,
                 document_id: row.get(7)?,
                 excerpt: row.get(8)?,
@@ -384,10 +388,10 @@ fn details(value: &str) -> Result<&str, &'static str> {
 }
 
 impl TaskInput {
-    fn validate(&self) -> Result<(&str, &str, Option<String>), &'static str> {
+    fn validate(&self) -> Result<(&str, &str), &'static str> {
         let title = required(&self.title, 160, "任务标题需为 1 至 160 个字符。")?;
         let description = details(&self.description)?;
-        Ok((title, description, validated_due(self.due.as_deref())?))
+        Ok((title, description))
     }
 
     fn encode_checklist(&self) -> Result<Option<String>, &'static str> {
@@ -404,15 +408,24 @@ impl TaskInput {
     }
 }
 
-fn validated_due(due: Option<&str>) -> Result<Option<String>, &'static str> {
-    let Some(value) = due else { return Ok(None) };
-    let date = if value.len() == 10 { format!("{value}T18:00") } else { value.to_owned() };
+fn validated_task_time(value: Option<&str>, default_time: &str, message: &'static str) -> Result<Option<String>, &'static str> {
+    let Some(value) = value else { return Ok(None) };
+    let date = if value.len() == 10 { format!("{value}T{default_time}") } else { value.to_owned() };
     let format = "%Y-%m-%dT%H:%M";
     let parsed = NaiveDateTime::parse_from_str(&date, format).ok();
     if date.len() != 16 || !parsed.is_some_and(|time| time.format(format).to_string() == date) {
-        return Err("请输入有效的截止日期和时间。");
+        return Err(message);
     }
     Ok(Some(date))
+}
+
+fn validated_schedule(start: Option<&str>, due: Option<&str>) -> Result<(Option<String>, Option<String>), &'static str> {
+    let start = validated_task_time(start, "09:00", "请输入有效的开始日期和时间。")?;
+    let due = validated_task_time(due, "18:00", "请输入有效的截止日期和时间。")?;
+    if matches!((&start, &due), (Some(start), Some(due)) if start > due) {
+        return Err("开始时间不能晚于截止时间。");
+    }
+    Ok((start, due))
 }
 
 fn apply_change(db: &Connection, change: Change) -> Result<(), &'static str> {
@@ -430,7 +443,8 @@ fn apply_change(db: &Connection, change: Change) -> Result<(), &'static str> {
             params![archived, id],
         ),
         Change::CreateTask { project_id, task, document_id, excerpt, placement } => {
-            let (title, description, due) = task.validate()?;
+            let (title, description) = task.validate()?;
+            let (start, due) = validated_schedule(task.start.as_deref(), task.due.as_deref())?;
             let (status, status_option) = TaskField::Status.resolve(db, &task.status)?;
             let (priority, priority_option) = TaskField::Priority.resolve(db, &task.priority)?;
             let excerpt = if document_id.is_some() { details(excerpt.as_deref().unwrap_or(""))? } else { "" };
@@ -439,16 +453,17 @@ fn apply_change(db: &Connection, change: Change) -> Result<(), &'static str> {
             let list = placement.as_ref().and_then(|value| value.list_id.as_deref());
             let group = placement.as_ref().and_then(|value| value.group_id.as_deref());
             db.execute(&format!("INSERT INTO project_tasks (id, project_id, title, description, due, status, priority,
-                document_id, excerpt, checklist, task_list_id, task_group_id, status_option_id, priority_option_id)
+                document_id, excerpt, checklist, task_list_id, task_group_id, status_option_id, priority_option_id, start_at)
                 SELECT {PROJECT_ID}, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, COALESCE(?9, '[]'),
-                    COALESCE(?10, (SELECT id FROM task_lists WHERE is_default = 1)), ?11, ?12, ?13
+                    COALESCE(?10, (SELECT id FROM task_lists WHERE is_default = 1)), ?11, ?12, ?13, ?14
                 WHERE (?1 IS NULL OR EXISTS (SELECT 1 FROM projects WHERE id = ?1 AND archived = 0))
                     AND (?7 IS NULL OR EXISTS
                     (SELECT 1 FROM project_documents WHERE id = ?7 AND project_id = ?1))"),
-                params![project_id, title, description, due, status, priority, document_id, excerpt, checklist, list, group, status_option, priority_option])
+                params![project_id, title, description, due, status, priority, document_id, excerpt, checklist, list, group, status_option, priority_option, start])
         }
         Change::EditTask { id, task, assignment, placement } => {
-            let (title, description, due) = task.validate()?;
+            let (title, description) = task.validate()?;
+            let (start, due) = validated_schedule(task.start.as_deref(), task.due.as_deref())?;
             let (status, status_option) = TaskField::Status.resolve(db, &task.status)?;
             let (priority, priority_option) = TaskField::Priority.resolve(db, &task.priority)?;
             let destination = assignment.as_ref().and_then(|value| value.project_id.as_deref());
@@ -458,14 +473,14 @@ fn apply_change(db: &Connection, change: Change) -> Result<(), &'static str> {
             let group = placement.as_ref().and_then(|value| value.group_id.as_deref());
             db.execute("UPDATE project_tasks SET title = ?1, description = ?2, due = ?3, status = ?4,
                 priority = ?5, updated_at = CURRENT_TIMESTAMP, checklist = COALESCE(?9, checklist),
-                status_option_id = ?13, priority_option_id = ?14,
+                status_option_id = ?13, priority_option_id = ?14, start_at = ?15,
                 project_id = CASE WHEN ?7 THEN ?8 ELSE project_id END,
                 task_list_id = CASE WHEN ?10 THEN COALESCE(?11, (SELECT id FROM task_lists WHERE is_default = 1)) ELSE task_list_id END,
                 task_group_id = CASE WHEN ?10 THEN ?12 ELSE task_group_id END
                 WHERE id = ?6 AND deleted_at IS NULL AND (project_id IS NULL OR project_id IN (SELECT id FROM projects WHERE archived = 0))
                 AND (NOT ?7 OR (document_id IS NULL AND (?8 IS NULL OR ?8 IN (SELECT id FROM projects WHERE archived = 0))))",
                 params![title, description, due, status, priority, id, assignment.is_some(), destination, checklist,
-                    placement.is_some(), list, group, status_option, priority_option])
+                    placement.is_some(), list, group, status_option, priority_option, start])
         }
         Change::SetTaskStatus { id, status } => {
             let (status, option) = TaskField::Status.resolve(db, &status)?;
@@ -483,11 +498,12 @@ fn apply_change(db: &Connection, change: Change) -> Result<(), &'static str> {
             WHERE id = ?1",
             params![id, deleted],
         ),
-        Change::SetTaskDue { id, due } => db.execute(
-            "UPDATE project_tasks SET due = ?2, updated_at = CURRENT_TIMESTAMP WHERE id = ?1
-            AND deleted_at IS NULL AND (project_id IS NULL OR project_id IN (SELECT id FROM projects WHERE archived = 0))",
-            params![id, validated_due(due.as_deref())?],
-        ),
+        Change::SetTaskSchedule { id, start, due } => {
+            let (start, due) = validated_schedule(start.as_deref(), due.as_deref())?;
+            db.execute("UPDATE project_tasks SET start_at = ?2, due = ?3, updated_at = CURRENT_TIMESTAMP WHERE id = ?1
+                AND deleted_at IS NULL AND (project_id IS NULL OR project_id IN (SELECT id FROM projects WHERE archived = 0))",
+                params![id, start, due])
+        }
         Change::SetTaskPriority { id, priority } => {
             let (priority, option) = TaskField::Priority.resolve(db, &priority)?;
             db.execute("UPDATE project_tasks SET priority = ?2, priority_option_id = ?3, updated_at = CURRENT_TIMESTAMP WHERE id = ?1
@@ -590,6 +606,39 @@ mod tests {
     use super::*;
 
     #[test]
+    fn upgrades_legacy_due_dates_and_saves_a_task_range() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Projects::new(&LocalData(directory.path().to_path_buf()));
+        let legacy = Connection::open(&store.file).unwrap();
+        for migration in &MIGRATIONS[..11] {
+            legacy.execute_batch(migration).unwrap();
+        }
+        legacy.pragma_update(None, "user_version", 11).unwrap();
+        legacy.execute("INSERT INTO project_tasks (id, title, due) VALUES ('legacy', '论文', '2026-12-08')", []).unwrap();
+        legacy.execute("UPDATE task_options SET color = '#554488' WHERE id = 'high'", []).unwrap();
+        drop(legacy);
+
+        let db = store.open().unwrap();
+        let workspace = read_workspace(&db).unwrap();
+        let task = &workspace.tasks[0];
+        assert!(task.start.is_none());
+        assert_eq!(task.due.as_deref(), Some("2026-12-08"));
+        let color = |id| workspace.task_options.iter().find(|option| option.id == id).unwrap().color.as_str();
+        assert_eq!(color("high"), "#554488");
+        assert_eq!(color("normal"), "#a96b08");
+
+        let set_range = |start: &str, due: &str| apply_change(&db, Change::SetTaskSchedule {
+            id: "legacy".to_owned(), start: Some(start.to_owned()), due: Some(due.to_owned()),
+        });
+        set_range("2026-12-06T09:30", "2026-12-08T17:30").unwrap();
+        assert!(set_range("2026-12-08T18:00", "2026-12-08T17:30").is_err());
+        assert!(set_range("2026-02-30T09:00", "2026-12-08T17:30").is_err());
+        let workspace = read_workspace(&db).unwrap();
+        assert_eq!(workspace.tasks[0].start.as_deref(), Some("2026-12-06T09:30"));
+        assert_eq!(workspace.tasks[0].due.as_deref(), Some("2026-12-08T17:30"));
+    }
+
+    #[test]
     fn custom_options_survive_renaming_and_fall_back_when_removed() {
         let directory = tempfile::tempdir().unwrap();
         let store = Projects::new(&LocalData(directory.path().to_path_buf()));
@@ -650,13 +699,13 @@ mod tests {
         assert_eq!(read_workspace(&db).unwrap().tasks[0].title, "Draft");
         let id = "task-1".to_owned();
         let due = Some("2026-12-10T18:30".to_owned());
-        apply_change(&db, Change::SetTaskDue { id: id.clone(), due: due.clone() }).unwrap();
+        apply_change(&db, Change::SetTaskSchedule { id: id.clone(), start: None, due: due.clone() }).unwrap();
         apply_change(&db, Change::SetTaskPriority { id: id.clone(), priority: "high".into() }).unwrap();
         apply_change(&db, Change::SetTaskDeleted { id: id.clone(), deleted: true }).unwrap();
         let workspace = read_workspace(&db).unwrap();
         assert!(workspace.tasks.is_empty());
         assert_eq!(workspace.deleted_tasks[0].title, "Draft");
-        assert!(apply_change(&db, Change::SetTaskDue { id: id.clone(), due: None }).is_err());
+        assert!(apply_change(&db, Change::SetTaskSchedule { id: id.clone(), start: None, due: None }).is_err());
         apply_change(&db, Change::SetTaskDeleted { id, deleted: false }).unwrap();
         let workspace = read_workspace(&db).unwrap();
         assert!(workspace.deleted_tasks.is_empty());

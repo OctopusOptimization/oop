@@ -1,6 +1,6 @@
 import Image from "next/image";
 import Link from "next/link";
-import { BookOpen, FileText, ListTodo, Sigma, Table2 } from "lucide-react";
+import { BookOpen, FileText, ListTodo, Sigma, Table2, WrapText } from "lucide-react";
 import { WebSettings } from "./journal-settings";
 
 const tools = [
@@ -8,6 +8,7 @@ const tools = [
   { id: "journals", href: "/journals", label: "期刊检索", icon: BookOpen },
   { id: "latex", href: "/latex", label: "LaTeX 公式", icon: Sigma },
   { id: "tables", href: "/tables", label: "LaTeX 表格", icon: Table2 },
+  { id: "formatting", href: "/formatting", label: "排版整理", icon: WrapText },
 ] as const;
 
 export const desktopTools = [
