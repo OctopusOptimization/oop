@@ -3,7 +3,7 @@
 import { type FormEvent, type ReactNode, useEffect, useId, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import {
-  Bookmark, Check, ChevronDown, CircleHelp, Copy, Download, Library, LoaderCircle, Plus, Search, Trash2, X,
+  Bookmark, Check, ChevronDown, CircleHelp, ClipboardPaste, Copy, Download, Library, LoaderCircle, Plus, Search, Trash2, X,
 } from "lucide-react";
 import { StudioHeader } from "../components/studio-header";
 import { defaultFormat, formats, formatReferences, type Format, type Output } from "../lib/formats";
@@ -12,7 +12,7 @@ import { isLiteratureChange, readLiteratureLibrary, referenceKey, setLiteratureF
 import { lookupReferenceRequest } from "../lib/reference-api";
 import {
   authorLabel, batchLimit, exampleReferences, identify, labels,
-  nameFromString, normalizeReferenceInput, textDate, yearOf,
+  nameFromString, normalizeReferenceInput, referenceInputLimit, splitReferenceList, textDate, yearOf,
   type LookupResult, type Reference,
 } from "../lib/references";
 
@@ -78,7 +78,13 @@ export default function CitationStudio() {
   const [expanded, setExpanded] = useState<string | null>(null);
   const [editing, setEditing] = useState<Entry | null>(null);
   const [showHelp, setShowHelp] = useState(false);
+  const [bulkOpen, setBulkOpen] = useState(false);
+  const [bulkText, setBulkText] = useState("");
+  const [eachLine, setEachLine] = useState(false);
+  const [bulkNotice, setBulkNotice] = useState("");
   const inputId = useId();
+  const bulkInput = useRef<HTMLTextAreaElement>(null);
+  const bulkToggle = useRef<HTMLButtonElement>(null);
 
   const raws = sourceRows.map(row => normalizeReferenceInput(row.raw)).filter(Boolean);
   const matched = entries.flatMap(entry => entry.result?.item ? [{ id: entry.id, item: entry.result.item }] : []);
@@ -90,6 +96,10 @@ export default function CitationStudio() {
   const unresolved = entries.filter(entry => entry.state === "done" && !entry.result?.item).length;
   const finished = entries.filter(entry => entry.state === "done").length;
   const canSearch = !busy && raws.length > 0;
+  const bulkRows = useMemo(() => splitReferenceList(bulkText, eachLine), [bulkText, eachLine]);
+  const bulkError = bulkRows.some(raw => raw.length > referenceInputLimit)
+    ? `拆分后有条目超过 ${referenceInputLimit} 个字符，请检查条目边界。`
+    : raws.length + bulkRows.length > batchLimit ? `添加后将超过 ${batchLimit} 条上限，请减少本次添加的条数。` : "";
 
   useEffect(() => {
     function refresh() {
@@ -123,6 +133,9 @@ export default function CitationStudio() {
     setSubmitted([]);
     setExpanded(null);
     setSelected(new Set());
+    setBulkText("");
+    setBulkOpen(false);
+    setBulkNotice("");
     focusSource(emptySource.id);
   }
 
@@ -133,6 +146,7 @@ export default function CitationStudio() {
   function loadExamples() {
     const examples = exampleReferences.map(raw => ({ id: crypto.randomUUID(), raw }));
     setSourceRows(examples);
+    setBulkNotice("");
     focusSource(examples[0].id);
   }
 
@@ -141,6 +155,22 @@ export default function CitationStudio() {
     const row = { id: crypto.randomUUID(), raw: "" };
     setSourceRows(current => [...current, row]);
     focusSource(row.id);
+  }
+
+  function toggleBulk() {
+    setBulkOpen(!bulkOpen);
+    setBulkNotice("");
+    requestAnimationFrame(() => (bulkOpen ? bulkToggle : bulkInput).current?.focus());
+  }
+
+  function addBulk() {
+    if (busy || bulkError || !bulkRows.length) return;
+    const added = bulkRows.map(raw => ({ id: crypto.randomUUID(), raw }));
+    setSourceRows(current => [...current.filter(row => normalizeReferenceInput(row.raw)), ...added]);
+    setBulkText("");
+    setBulkOpen(false);
+    setBulkNotice(`已添加 ${added.length} 条文献，可逐条核对后检索。`);
+    focusSource(added[0].id);
   }
 
   function removeSource(index: number) {
@@ -243,6 +273,27 @@ export default function CitationStudio() {
             </div>
 
             <form onSubmit={submit} className="input-form">
+              <div className="source-bulk-toolbar">
+                <button ref={bulkToggle} type="button" className="button secondary" disabled={busy}
+                  aria-expanded={bulkOpen} aria-controls={`${inputId}-bulk`} onClick={toggleBulk}>
+                  <ButtonIcon><ClipboardPaste size={16} /></ButtonIcon>批量粘贴文献列表
+                </button>
+              </div>
+              {bulkOpen && <section className="source-bulk" id={`${inputId}-bulk`} aria-label="批量粘贴文献列表">
+                <label className="source-row-label" htmlFor={`${inputId}-bulk-input`}>整份参考文献列表</label>
+                <textarea ref={bulkInput} id={`${inputId}-bulk-input`} className="source-input" spellCheck={false} rows={6}
+                  maxLength={batchLimit * (referenceInputLimit + 10)} disabled={busy} value={bulkText}
+                  aria-describedby={`${inputId}-bulk-tip`} onChange={event => setBulkText(event.target.value)}
+                  placeholder={"[1] 第一条参考文献\n    期刊、年份和 DOI 可在后续行\n[2] 第二条参考文献"} />
+                <p id={`${inputId}-bulk-tip`} className="subtle">支持编号列表和用空行分隔的条目。每行都是一篇文献时，可勾选「每行一条」。</p>
+                <div className="source-bulk-actions">
+                  <label><input type="checkbox" checked={eachLine} disabled={busy} onChange={event => setEachLine(event.target.checked)} /> 每行一条</label>
+                  <span className="subtle" role="status">{bulkRows.length > 0 && `拆分出 ${bulkRows.length} 条`}</span>
+                  <button type="button" className="button secondary" disabled={busy || !bulkRows.length || !!bulkError} onClick={addBulk}>拆分并添加</button>
+                </div>
+                {bulkError && <p className="form-error" role="alert">{bulkError}</p>}
+              </section>}
+              {bulkNotice && <p className="source-bulk-notice subtle" role="status">{bulkNotice}</p>}
               <div className="source-rows">
                 {sourceRows.map((row, index) => {
                   const rowId = `${inputId}-${row.id}`;
@@ -255,7 +306,7 @@ export default function CitationStudio() {
                       disabled={busy}
                       value={row.raw}
                       rows={2}
-                      maxLength={3000}
+                      maxLength={referenceInputLimit}
                       placeholder={index === 0 ? "例如 10.1038/nature14539" : "粘贴 DOI、标题或完整参考文献"}
                       onChange={event => {
                         const raw = event.target.value;
@@ -278,7 +329,7 @@ export default function CitationStudio() {
               </div>
 
               <div className="input-actions">
-                <button className="quiet" type="button" disabled={busy || (sourceRows.length === 1 && !sourceRows[0].raw && !entries.length)} onClick={reset}>
+                <button className="quiet" type="button" disabled={busy || (sourceRows.length === 1 && !sourceRows[0].raw && !entries.length && !bulkText)} onClick={reset}>
                   清空
                 </button>
                 <button className="button primary" type="submit" disabled={!canSearch}>
@@ -378,6 +429,7 @@ export default function CitationStudio() {
         <div className="help-copy">
           <p>每个输入框填写一篇文献。同一篇参考文献可以跨行粘贴。ISBN 和 PMID 可以带前缀。</p>
           <p>点击「新增一条」可继续添加，最多 {batchLimit} 条。检索会跳过空白输入框。</p>
+          <p>有整份参考文献时，点击「批量粘贴文献列表」，拆分后会追加到原始文献区，可逐条修改再检索。</p>
           <p>标题或原始引文可能对应多个版本。请核对作者、年份和来源，或补录缺失字段。</p>
           <p>在检索结果中点击「收藏」可将题录保存到本机文献库。从结果或文献库中可生成单篇引文，也可勾选多篇后批量生成。</p>
           <p>选择 BibTeX 可下载用于 LaTeX 的 <code>.bib</code> 文件。</p>

@@ -95,6 +95,13 @@ a { color: var(--accent); }
 .segments button[aria-pressed="true"] { color: var(--accent); border-color: var(--line); background: var(--surface); font-weight: 700; }
 .segments button:hover:not(:disabled) { color: var(--accent); }
 .source-rows { display: grid; gap: 12px; }
+.source-bulk-toolbar { margin-bottom: 12px; }
+.source-bulk { display: flex; flex-direction: column; min-width: 0; gap: 6px; padding: 12px; margin-bottom: 12px; border: 1px solid var(--line); border-radius: var(--control-radius); background: var(--field); }
+.source-bulk p { margin: 0; }
+.source-bulk-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px; }
+.source-bulk-actions label { font-size: .85rem; }
+.source-bulk-actions button { margin-inline-start: auto; }
+.source-bulk-notice { margin: 0 0 9px; }
 .source-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 4px 8px; }
 .source-row-label { grid-column: 1; grid-row: 1; color: var(--muted); font-size: .86rem; font-weight: 650; }
 .source-remove { grid-column: 2; grid-row: 1; }

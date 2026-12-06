@@ -33,6 +33,7 @@ export type LookupResult = {
   retryable?: boolean;
 };
 export const batchLimit = 50;
+export const referenceInputLimit = 3000;
 export const labels: Record<InputKind, string> = {
   doi: "DOI", arxiv: "arXiv", isbn: "ISBN", pmid: "PMID", url: "网址", title: "文本检索",
 };
@@ -41,6 +42,28 @@ const numbered = /^(?:\[\d{1,3}\]|【\d{1,3}】|[（(]\d{1,3}[)）]|\d{1,3}[、�
 
 export function normalizeReferenceInput(value: string): string {
   return value.trim().replace(numbered, "").trim();
+}
+
+export function splitReferenceList(value: string, eachLine = false): string[] {
+  const lines = value.split(/\r\n|\r|\n/).map(line => line.trim()).filter(
+    line => !/^(?:参考文献|references|bibliography|works cited)\s*[:：]?$/i.test(line),
+  );
+  if (eachLine) return lines.map(normalizeReferenceInput).filter(Boolean);
+
+  if (lines.some(line => numbered.test(line))) {
+    const entries: string[][] = [];
+    for (const line of lines) {
+      if (!line) continue;
+      if (numbered.test(line) || entries.length === 0) entries.push([]);
+      const body = normalizeReferenceInput(line);
+      if (body) entries.at(-1)?.push(body);
+    }
+    return entries.flatMap(entry => entry.length ? [entry.join(" ")] : []);
+  }
+
+  const groups = lines.join("\n").trim().split(/\n{2,}/);
+  if (groups.length > 1) return groups.map(group => group.replace(/\n/g, " "));
+  return lines.filter(Boolean);
 }
 
 function stripEnd(value: string): string {
