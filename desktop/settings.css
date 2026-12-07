@@ -206,10 +206,12 @@
 .oop-update-notes p { margin: 8px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .oop-update-progress { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 12px; }
 .oop-update-progress progress { width: min(260px, 100%); accent-color: var(--accent); }
-.oop-update-notification {
-  position: fixed; right: calc(20px + var(--oop-right-inset)); bottom: calc(20px + var(--oop-bottom-inset)); z-index: 7;
-  box-shadow: 0 3px 12px rgb(20 35 68 / 18%);
-}
+.oop-titlebar-actions { display: flex; align-self: stretch; align-items: center; gap: 6px; }
+.oop-titlebar-update.quiet { min-height: 28px; padding: 3px 7px; background: var(--accent-light); font-size: .78rem; }
+.dialog.oop-update-dialog { width: min(415px, calc(100% - 28px)); }
+.oop-update-dialog-heading { display: flex; align-items: flex-start; gap: 12px; }
+.oop-update-dialog-heading > svg { flex: none; color: var(--accent); }
+.oop-update-dialog-heading p { margin: 6px 0 0; color: var(--muted); font-size: .9rem; }
 @media (max-width: 560px) {
   .dialog.oop-settings-dialog { width: calc(100% - 16px); height: min(620px, calc(100dvh - 16px)); }
   .oop-settings-shell { grid-template: auto auto minmax(0, 1fr) / minmax(0, 1fr); }

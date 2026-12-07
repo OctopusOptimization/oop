@@ -77,14 +77,61 @@ function WindowControls() {
   </div>;
 }
 
-function WindowTitlebar() {
+function WindowTitlebar({ updateVersion, onViewUpdate }: { updateVersion?: string; onViewUpdate: () => void }) {
   return <header className="oop-titlebar" data-tauri-drag-region>
     <div className="oop-titlebar-brand">
       <Image src="/studio-icon.png" width={32} height={32} alt="" />
       <span>OOP</span>
     </div>
-    {isTauri() && <WindowControls />}
+    <div className="oop-titlebar-actions">
+      {updateVersion && <button className="quiet accent oop-titlebar-update" type="button" onClick={onViewUpdate}>
+        <ArrowUpCircle size={16} aria-hidden="true" /> v{updateVersion} 可更新
+      </button>}
+      {isTauri() && <WindowControls />}
+    </div>
   </header>;
+}
+
+function UpdateReminder({ version, installedVersion, onLater, onViewUpdate }: {
+  version: string; installedVersion?: string; onLater: () => void; onViewUpdate: () => void;
+}) {
+  const dialog = useRef<HTMLDialogElement>(null);
+
+  useLayoutEffect(() => {
+    const element = dialog.current;
+    if (!element) return;
+    function show() {
+      if (!element || element.open || document.visibilityState !== "visible" || document.querySelector("dialog[open]")) return;
+      element.showModal();
+      observer.disconnect();
+    }
+    const observer = new MutationObserver(show);
+    observer.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["open"] });
+    document.addEventListener("visibilitychange", show);
+    show();
+    return () => {
+      observer.disconnect();
+      document.removeEventListener("visibilitychange", show);
+      if (element.open) element.close();
+    };
+  }, []);
+
+  return <dialog ref={dialog} className="dialog oop-update-dialog" aria-labelledby="oop-update-title"
+    aria-describedby="oop-update-description" onCancel={event => { event.preventDefault(); onLater(); }}>
+    <div className="dialog-content">
+      <div className="oop-update-dialog-heading">
+        <ArrowUpCircle size={24} aria-hidden="true" />
+        <div>
+          <h2 id="oop-update-title">发现 OOP 新版本</h2>
+          <p id="oop-update-description">OOP v{version} 已发布{installedVersion ? `，当前使用的是 v${installedVersion}` : ""}。</p>
+        </div>
+      </div>
+      <div className="output-actions">
+        <button className="button secondary" type="button" autoFocus onClick={onLater}>稍后</button>
+        <button className="button primary" type="button" onClick={onViewUpdate}>查看更新</button>
+      </div>
+    </div>
+  </dialog>;
 }
 
 function DesktopApp({ openSettingsOnLaunch }: { openSettingsOnLaunch: boolean }) {
@@ -94,6 +141,13 @@ function DesktopApp({ openSettingsOnLaunch }: { openSettingsOnLaunch: boolean })
   useProjectUpdates();
   const isCompactDock = useSyncExternalStore(subscribeCompactDock, getCompactDock);
   const [settingsCategory, setSettingsCategory] = useState<SettingsCategory | null>(openSettingsOnLaunch ? "general" : null);
+  const [dismissedUpdate, setDismissedUpdate] = useState<string>();
+  const updateVersion = settings.available?.version;
+
+  function viewUpdate() {
+    setDismissedUpdate(updateVersion);
+    setSettingsCategory("about");
+  }
   const { dockPosition, background, colorMode, taskDueTime } = settings.preferences;
   const colorMenuSide = isCompactDock || dockPosition === "bottom" ? "top" : dockPosition === "right" ? "left" : "right";
   useLayoutEffect(() => {
@@ -151,7 +205,7 @@ function DesktopApp({ openSettingsOnLaunch }: { openSettingsOnLaunch: boolean })
   }, []);
   const ToolPage = path === "/tasks" ? null : pages[path];
   return <>
-    <WindowTitlebar />
+    <WindowTitlebar updateVersion={updateVersion} onViewUpdate={viewUpdate} />
     <div ref={workspace} className="studio-shell">
       <nav className="oop-dock" aria-label="工具导航">
         <Link className="oop-dock-brand" href="/tasks" aria-label="OOP 首页">
@@ -173,10 +227,9 @@ function DesktopApp({ openSettingsOnLaunch }: { openSettingsOnLaunch: boolean })
       </nav>
       {ToolPage ? <ToolPage /> : <ResearchProjects allTasks taskDefaultDueTime={taskDueTime} />}
       {!settingsCategory && settings.preferencesError && <p className="oop-dock-preference-error" role="alert">{settings.preferencesError}</p>}
-      {settings.available && !settingsCategory && <button className="button primary oop-update-notification" type="button"
-        onClick={() => setSettingsCategory("about")}>
-        <ArrowUpCircle size={16} aria-hidden="true" /> OOP {settings.available.version} 可更新
-      </button>}
+      {updateVersion && updateVersion !== dismissedUpdate && !settingsCategory && !settings.progress &&
+        <UpdateReminder key={updateVersion} version={updateVersion} installedVersion={settings.info?.version}
+          onLater={() => setDismissedUpdate(updateVersion)} onViewUpdate={viewUpdate} />}
       {settingsCategory && <DesktopSettings settings={settings} initialCategory={settingsCategory} onClose={() => setSettingsCategory(null)} />}
     </div>
     <Toaster />

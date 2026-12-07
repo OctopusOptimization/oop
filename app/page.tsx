@@ -3,9 +3,10 @@
 import { type FormEvent, type ReactNode, useEffect, useId, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import {
-  Bookmark, Check, ChevronDown, CircleHelp, Copy, Download, Library, LoaderCircle, Plus, Search, Trash2, X,
+  ArrowUp, Bookmark, Check, ChevronDown, CircleHelp, Copy, Download, Library, LoaderCircle, Plus, Search, SlidersHorizontal, Trash2, X,
 } from "lucide-react";
 import { StudioHeader } from "../components/studio-header";
+import { BibtexFieldOptions, useBibtexFields } from "../components/bibtex-field-options";
 import { defaultFormat, formats, formatReferences, type Format, type Output } from "../lib/formats";
 import { downloadText } from "../lib/download-text";
 import { isLiteratureChange, readLiteratureLibrary, referenceKey, setLiteratureFavorite, type SavedReference } from "../lib/literature-library";
@@ -26,6 +27,7 @@ type Entry = {
 };
 
 const emptySource: SourceRow = { id: "initial", raw: "" };
+const allCitationFields: readonly string[] = [];
 
 const typeLabels: Record<string, string> = {
   "article-journal": "期刊论文", "paper-conference": "会议论文", article: "预印本",
@@ -84,8 +86,12 @@ export default function CitationStudio() {
   const [bulkText, setBulkText] = useState("");
   const [eachLine, setEachLine] = useState(false);
   const [bulkNotice, setBulkNotice] = useState("");
+  const [showBackToTop, setShowBackToTop] = useState(false);
   const inputId = useId();
   const bulkInput = useRef<HTMLTextAreaElement>(null);
+  const pageRef = useRef<HTMLElement>(null);
+  const headingRef = useRef<HTMLHeadingElement>(null);
+  const scrollTarget = useRef<HTMLElement | Window>(null);
   const isBulk = inputMode === "bulk";
   const hasBulkDraft = isBulk && !!bulkText.trim();
   const sourceRows = isBulk ? bulkSourceRows : singleRows;
@@ -121,6 +127,30 @@ export default function CitationStudio() {
     window.addEventListener("storage", onStorage);
     return () => window.removeEventListener("storage", onStorage);
   }, []);
+
+  useEffect(() => {
+    const desktop = pageRef.current?.closest<HTMLElement>("html[data-desktop] .studio-shell");
+    const target = desktop ?? window;
+    scrollTarget.current = target;
+    function update() {
+      setShowBackToTop(desktop ? desktop.scrollTop > desktop.clientHeight : window.scrollY > window.innerHeight);
+    }
+    target.addEventListener("scroll", update, { passive: true });
+    window.addEventListener("resize", update);
+    update();
+    return () => {
+      target.removeEventListener("scroll", update);
+      window.removeEventListener("resize", update);
+    };
+  }, []);
+
+  function backToTop() {
+    headingRef.current?.focus({ preventScroll: true });
+    scrollTarget.current?.scrollTo({
+      top: 0,
+      behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth",
+    });
+  }
 
   function saveFavorite(item: Reference, favorite: boolean) {
     try {
@@ -190,19 +220,16 @@ export default function CitationStudio() {
     else requestAnimationFrame(() => bulkInput.current?.focus());
   }
 
-  async function fetchEntry(entry: Entry, retryTransient = false) {
+  async function fetchEntry(entry: Entry, deferRetry = false) {
     let result: LookupResult;
     try {
       result = await lookupReferenceRequest(entry.raw);
-      if (retryTransient && result.retryable) {
-        setEntries(current => current.map(row => row.id === entry.id ? { ...row, state: "retrying" } : row));
-        await new Promise(resolve => setTimeout(resolve, 650));
-        result = await lookupReferenceRequest(entry.raw);
-      }
     } catch {
-      result = { kind: identify(entry.raw).kind, message: "检索失败，可以重试。" };
+      result = { kind: identify(entry.raw).kind, message: "检索失败，可以重试。", retryable: true };
     }
-    setEntries(current => current.map(row => row.id === entry.id ? { ...row, state: "done", result } : row));
+    const needsRetry = deferRetry && !!result.retryable;
+    setEntries(current => current.map(row => row.id === entry.id ? { ...row, state: needsRetry ? "retrying" : "done", result } : row));
+    return needsRetry;
   }
 
   async function run(raws: string[]) {
@@ -213,10 +240,18 @@ export default function CitationStudio() {
     setSelected(new Set());
     setBusy(true);
     let next = 0;
-    const runners = Array.from({ length: Math.min(3, queued.length) }, async () => {
-      while (next < queued.length) await fetchEntry(queued[next++], queued.length > 1);
+    const retryable: Entry[] = [];
+    const runners = Array.from({ length: Math.min(2, queued.length) }, async () => {
+      while (next < queued.length) {
+        const entry = queued[next++];
+        if (await fetchEntry(entry, queued.length > 1)) retryable.push(entry);
+      }
     });
     await Promise.all(runners);
+    if (retryable.length) {
+      await new Promise(resolve => setTimeout(resolve, 1500));
+      for (const entry of retryable) await fetchEntry(entry);
+    }
     setBusy(false);
   }
 
@@ -234,7 +269,20 @@ export default function CitationStudio() {
     setEntries(current => current.map(row => row.id === entry.id ? {
       ...row, state: "done", result: { kind: identify(row.raw).kind, ...row.result, item, message: undefined },
     } : row));
+    setExpanded(current => current === entry.id ? null : current);
+  }
+
+  async function selectCandidate(entry: Entry, item: Reference) {
+    if (item.type !== "article-journal" || !item.DOI || item.publisherVerified) {
+      select(entry, item);
+      return;
+    }
     setExpanded(null);
+    setEntries(current => current.map(row => row.id === entry.id ? {
+      ...row, state: "retrying", result: { ...row.result, kind: identify(row.raw).kind, item: undefined, message: "正在核对出版社题录…" },
+    } : row));
+    const checked = await lookupReferenceRequest(item.DOI);
+    select(entry, checked.item?.publisherVerified ? checked.item : item);
   }
 
   function toggleSelection(id: string, checked: boolean) {
@@ -250,10 +298,10 @@ export default function CitationStudio() {
     <>
       <StudioHeader active="citations" />
 
-      <main className="frame main">
+      <main ref={pageRef} className="frame main">
         <section className="tool-intro citation-intro" aria-labelledby="citation-title">
           <div>
-            <h1 id="citation-title">文献检索</h1>
+            <h1 id="citation-title" ref={headingRef} tabIndex={-1}>文献检索</h1>
             <p>按 DOI、标题或完整参考文献检索。</p>
           </div>
           <button type="button" className="quiet" aria-haspopup="dialog" onClick={() => setShowHelp(true)}>
@@ -387,10 +435,15 @@ export default function CitationStudio() {
                           {item ? <Check size={13} aria-hidden="true" /> : processing ? <LoaderCircle className="spin" size={12} aria-hidden="true" /> : null}
                           {item ? "已匹配" : entry.state === "retrying" ? "重试中" : processing ? "检索中" : candidates.length ? "待选择" : "待补录"}
                         </span>
-                        {entry.result?.source && <span className="source-label">{entry.result.source}</span>}
+                        {entry.result?.source && <span className="source-label">
+                          {item?.publisherVerified ? "已核对出版社题录" : entry.result.source}
+                        </span>}
                       </div>
                       <h3>{titleFor(entry)}</h3>
                       {item && <ReferenceDetails item={item} />}
+                      {item?.type === "article-journal" && item.DOI && !item.volume && !item.issue && (
+                        <p className="entry-meta">尚无卷期信息，可通过 DOI 查看出版社题录。</p>
+                      )}
                       {entry.result?.message && <p className="entry-meta">{entry.result.message}</p>}
                       {item && item.title !== entry.raw && <details className="original"><summary>原始输入</summary><p>{entry.raw}</p></details>}
                     </div>
@@ -423,7 +476,7 @@ export default function CitationStudio() {
                   {!sourceChanged && expanded === entry.id && <ul className="candidates">
                     {candidates.map(candidate => <li key={candidate.id}>
                       <div><strong>{candidate.title}</strong><p>{describe(candidate)}</p></div>
-                      <button className="button secondary" type="button" onClick={() => select(entry, candidate)}>选用</button>
+                      <button className="button secondary" type="button" onClick={() => void selectCandidate(entry, candidate)}>选用</button>
                     </li>)}
                   </ul>}
                 </li>;
@@ -432,6 +485,9 @@ export default function CitationStudio() {
           </section>
 
         </div>}
+        {showBackToTop && <button className="button secondary citation-back-top" type="button" onClick={backToTop}>
+          <ArrowUp size={17} aria-hidden="true" /> 返回顶部
+        </button>}
       </main>
 
       {editing && <EditDialog key={editing.id} entry={editing} onClose={() => setEditing(null)} onSave={item => { select(editing, item); setEditing(null); }} />}
@@ -560,22 +616,27 @@ function CitationDialog({ items, batch, format, abbreviateJournals, onAbbreviati
   abbreviateJournals: boolean; onAbbreviationChange: (enabled: boolean) => void;
   onFormatChange: (format: Format) => void; onClose: () => void;
 }) {
-  const [result, setResult] = useState<{ format: Format; attempt: number; abbreviated: boolean; output?: Output }>();
+  const [result, setResult] = useState<{ format: Format; attempt: number; abbreviated: boolean; fields: readonly string[]; output?: Output }>();
   const [attempt, setAttempt] = useState(0);
   const [notice, setNotice] = useState("");
+  const [showFields, setShowFields] = useState(false);
+  const fieldPanelId = useId();
+  const fieldSettings = useBibtexFields("citation");
+  const fields = format.id === "bibtex" ? fieldSettings.excluded : allCitationFields;
   const useAbbreviations = format.id === "bibtex" && abbreviateJournals;
-  const current = result?.format === format && result.attempt === attempt && result.abbreviated === useAbbreviations ? result : undefined;
+  const current = result?.format === format && result.attempt === attempt && result.abbreviated === useAbbreviations &&
+    result.fields === fields ? result : undefined;
   const output = current?.output;
 
   useEffect(() => {
     let active = true;
-    formatReferences(items, format, { abbreviateJournals: useAbbreviations }).then(value => {
-      if (active) setResult({ format, attempt, abbreviated: useAbbreviations, output: value });
+    formatReferences(items, format, { abbreviateJournals: useAbbreviations, excludedFields: fields }).then(value => {
+      if (active) setResult({ format, attempt, abbreviated: useAbbreviations, fields, output: value });
     }).catch(() => {
-      if (active) setResult({ format, attempt, abbreviated: useAbbreviations });
+      if (active) setResult({ format, attempt, abbreviated: useAbbreviations, fields });
     });
     return () => { active = false; };
-  }, [items, format, attempt, useAbbreviations]);
+  }, [items, format, attempt, useAbbreviations, fields]);
 
   async function copyOutput() {
     if (!output?.text) return;
@@ -614,13 +675,21 @@ function CitationDialog({ items, batch, format, abbreviateJournals, onAbbreviati
           <ChevronDown size={16} aria-hidden="true" />
         </span>
       </label>
-      {format.id === "bibtex" && <button type="button" className="button secondary citation-abbreviation"
+      {format.id === "bibtex" && <><button type="button" className="button secondary citation-abbreviation"
         aria-pressed={useAbbreviations} title="使用 ISO 4 期刊缩写"
         onClick={() => { onAbbreviationChange(!useAbbreviations); setNotice(""); }}>
         期刊缩写
-      </button>}
+      </button>
+      <button type="button" className="button secondary citation-abbreviation" aria-expanded={showFields}
+        aria-controls={fieldPanelId} onClick={() => setShowFields(value => !value)}>
+        <SlidersHorizontal size={16} aria-hidden="true" /> 字段设置
+      </button></>}
     </div>
     {useAbbreviations && <p className="citation-abbreviation-note">使用 ISO 4 缩写，未匹配时保留原刊名。</p>}
+    {format.id === "bibtex" && showFields && <div className="citation-field-panel" id={fieldPanelId}>
+      <BibtexFieldOptions {...fieldSettings} extraFields={result?.output?.bibtexFields}
+        description="勾选要保留的字段。此处修改会保存为生成引文的默认设置。" />
+    </div>}
     <div className={"output-preview" + (output?.text ? " has-output" : "")}>
       {output?.text ? (output.html
         ? <div className="bibliography" dangerouslySetInnerHTML={{ __html: output.html }} />
@@ -674,6 +743,7 @@ function EditDialog({ entry, onSave, onClose }: { entry: Entry; onSave: (item: R
       const author = read("author")?.split(/\r?\n/).map(value => value.trim()).filter(Boolean).map(nameFromString);
       onSave({
         ...original, id: original?.id ?? entry.id, title, type: read("type") ?? initialType,
+        publisherVerified: undefined,
         author, issued, DOI: doi ? doi.replace(/^https?:\/\/(?:dx\.)?doi\.org\//i, "").replace(/^doi\s*[:：]\s*/i, "") : undefined,
         URL: url, ISBN: read("isbn"), PMID: original?.PMID ?? (kind.kind === "pmid" ? kind.value : undefined),
         archive: original?.archive ?? (kind.kind === "arxiv" ? "arXiv" : undefined),

@@ -3,6 +3,7 @@
 import { type ChangeEvent, type FormEvent, useEffect, useId, useRef, useState } from "react";
 import { isTauri } from "@tauri-apps/api/core";
 import { Settings, Upload, X } from "lucide-react";
+import { CitationFieldSettings } from "./bibtex-field-options";
 import { readScholarSettings, scholarRequest } from "../lib/journal-api";
 import { readCasRankings } from "../lib/journal-cas";
 import type { EasyScholarSettings } from "../lib/journal-easyscholar";
@@ -151,13 +152,17 @@ export function JournalSettingsPanels() {
 export function WebSettings() {
   const dialog = useRef<HTMLDialogElement>(null);
   const [open, setOpen] = useState(false);
+  const [section, setSection] = useState<"citation" | "journals">("citation");
   const openSettings = () => {
     if (dialog.current && !dialog.current.open) {
       dialog.current.showModal();
       setOpen(true);
     }
   };
-  useEffect(() => subscribeToJournalSettingsRequests(openSettings), []);
+  useEffect(() => subscribeToJournalSettingsRequests(() => {
+    setSection("journals");
+    openSettings();
+  }), []);
 
   return <>
     <button className="site-settings-button" type="button" aria-haspopup="dialog" onClick={openSettings}>
@@ -167,12 +172,18 @@ export function WebSettings() {
       onClick={event => { if (event.target === event.currentTarget) dialog.current?.close(); }}>
       <div className="dialog-content">
         <header className="dialog-head">
-          <h2 id="web-settings-title">设置 · 期刊检索</h2>
+          <h2 id="web-settings-title">设置</h2>
           <button className="quiet icon-only" type="button" aria-label="关闭设置" onClick={() => dialog.current?.close()}>
             <X size={20} aria-hidden="true" />
           </button>
         </header>
-        {open && <JournalSettingsPanels />}
+        {open && <>
+          <div className="segments" role="group" aria-label="设置类别">
+            <button type="button" aria-pressed={section === "citation"} onClick={() => setSection("citation")}>文献与引文</button>
+            <button type="button" aria-pressed={section === "journals"} onClick={() => setSection("journals")}>期刊检索</button>
+          </div>
+          {section === "citation" ? <CitationFieldSettings /> : <JournalSettingsPanels />}
+        </>}
       </div>
     </dialog>
   </>;

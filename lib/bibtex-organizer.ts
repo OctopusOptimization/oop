@@ -1,6 +1,6 @@
-import { compareBibtexFields } from "./bibtex-fields";
+import { compareBibtexFields, keepBibtexField } from "./bibtex-fields";
 
-type Field = { name: string; source: string; literal?: string };
+type Field = { name: string; source: string; literal?: string; separator: number; start: number; end: number };
 type Entry = {
   type: string; key: string; open: string; fields: Field[]; start: number; end: number; line: number; hasComments: boolean;
 };
@@ -87,7 +87,8 @@ class BibtexReader {
     return /^\d+$/.test(value) ? value : undefined;
   }
 
-  private readField(): Field {
+  private readField(separator: number): Field {
+    const fieldStart = this.index;
     const name = this.readIdentifier("缺少 BibTeX 字段名。");
     this.skipTrivia();
     if (this.current() !== "=") this.fail(`字段 ${name} 缺少等号。`);
@@ -105,7 +106,7 @@ class BibtexReader {
       end = this.index;
       this.skipTrivia();
     }
-    return { name, source: this.source.slice(start, end), literal };
+    return { name, source: this.source.slice(start, end), literal, separator, start: fieldStart, end };
   }
 
   readEntries() {
@@ -136,10 +137,10 @@ class BibtexReader {
       const close = open === "{" ? "}" : ")";
       const fields: Field[] = [];
       while (this.current() === ",") {
-        this.index++;
+        const separator = this.index++;
         this.skipTrivia();
         if (this.current() === close) break;
-        fields.push(this.readField());
+        fields.push(this.readField(separator));
       }
       if (this.current() !== close) this.fail(`条目 ${key} 缺少逗号或结束括号。`);
       this.index++;
@@ -202,7 +203,19 @@ function duplicateFindings(entries: Entry[]) {
   return findings;
 }
 
-export function organizeBibtex(source: string) {
+function removeFieldsInPlace(source: string, entry: Entry, excluded: ReadonlySet<string>) {
+  let cursor = entry.start;
+  const parts: string[] = [];
+  for (const field of entry.fields) {
+    if (keepBibtexField(field.name, excluded)) continue;
+    parts.push(source.slice(cursor, field.separator), source.slice(field.separator + 1, field.start));
+    cursor = field.end;
+  }
+  parts.push(source.slice(cursor, entry.end));
+  return parts.join("");
+}
+
+export function organizeBibtex(source: string, excludedFields: readonly string[] = []) {
   let entries: Entry[];
   try {
     entries = new BibtexReader(source).readEntries();
@@ -214,13 +227,19 @@ export function organizeBibtex(source: string) {
 
   const newline = source.match(/\r\n|\r|\n/)?.[0] ?? "\n";
   const parts: string[] = [];
+  const excluded = new Set(excludedFields);
+  const present = new Set<string>();
   let cursor = 0;
   let changed = 0;
   for (const entry of entries) {
+    for (const field of entry.fields) present.add(field.name.toLowerCase());
     const original = source.slice(entry.start, entry.end);
     let formatted = original;
-    if (!entry.hasComments && entry.fields.length) {
-      const fields = [...entry.fields].sort((a, b) => compareBibtexFields(a.name, b.name));
+    if (entry.hasComments && excluded.size) {
+      formatted = removeFieldsInPlace(source, entry, excluded);
+    } else if (!entry.hasComments && entry.fields.length) {
+      const fields = entry.fields.filter(field => keepBibtexField(field.name, excluded))
+        .sort((a, b) => compareBibtexFields(a.name, b.name));
       const close = entry.open === "{" ? "}" : ")";
       formatted = [`@${entry.type}${entry.open}${entry.key},`, ...fields.map(field => `\t${field.name} = ${field.source},`), close].join(newline);
     }
@@ -232,6 +251,7 @@ export function organizeBibtex(source: string) {
   return {
     kind: "success", text: parts.join(""), count: entries.length, changed,
     commented: entries.filter(entry => entry.hasComments).length,
+    fields: [...present].sort(compareBibtexFields),
     findings: duplicateFindings(entries),
   } as const;
 }

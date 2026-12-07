@@ -196,6 +196,42 @@ a { color: var(--accent); }
 .citation-scope { margin: 0 0 12px; overflow-wrap: anywhere; color: var(--muted); font-size: .9rem; }
 .citation-format-options { display: flex; align-items: flex-end; flex-wrap: wrap; gap: 8px; margin-bottom: 11px; }
 .citation-format-options .select-field { flex: 1 1 min(100%, 235px); margin: 0; }
+.citation-back-top {
+  position: fixed;
+  z-index: 26;
+  inset-inline-end: calc(clamp(14px, 2.4vw, 26px) + var(--oop-right-inset, 0px));
+  inset-block-end: calc(18px + var(--oop-bottom-inset, 0px));
+  box-shadow: 0 3px 12px rgb(0 0 0 / 12%);
+}
+.citation-field-panel { margin-bottom: 11px; }
+.bibtex-field-options {
+  min-inline-size: 0;
+  margin: 0;
+  padding: 8px 12px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+}
+.bibtex-field-options legend { padding: 0 5px; font-weight: 700; }
+.bibtex-field-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 8px; margin-bottom: 5px; }
+.bibtex-field-heading p { margin: 0; }
+.bibtex-field-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 116px), 1fr)); gap: 4px 6px; }
+.bibtex-field-grid label {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  min-height: 33px;
+  padding: 2px 5px;
+  cursor: pointer;
+  border-radius: 5px;
+}
+.bibtex-field-grid label:hover { background: var(--field); }
+.bibtex-field-grid input { margin: 0; flex: none; accent-color: var(--accent-solid); }
+.bibtex-field-grid code { font: .8rem var(--mono); overflow-wrap: anywhere; }
+.bibtex-field-grid label:has(input:not(:checked)) { color: var(--muted); }
+.bibtex-field-more { margin-top: 6px; border-top: 1px solid var(--line); }
+.bibtex-field-more summary { width: fit-content; padding: 8px 5px; color: var(--accent); font-size: .83rem; cursor: pointer; }
 .citation-format-options .citation-abbreviation { min-height: 40px; padding-block: 6px; }
 .citation-format-options .citation-abbreviation[aria-pressed="true"] {
   background: var(--accent-light); border-color: var(--accent); color: var(--accent);

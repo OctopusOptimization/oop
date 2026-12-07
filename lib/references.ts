@@ -1,11 +1,19 @@
+import citationCorrections from "./data/citation-corrections.json";
+
 export type Name = { given?: string; family?: string; literal?: string };
-const affiliationAddress = /\b(?:school|college|department|faculty|division|university|institute|laborator(?:y|ies)|center|centre|hospital)\b[^,]*,(?:[^,]*,)*[^,]*\b[0-9]{4,6}\b[^,]*,\s*[^,]+$/i;
+const institution = /\b(?:school|college|department|faculty|division|university|institut(?:e|ion)|laborator(?:y|ies)|cent(?:er|re)|hospital)\b/i;
+
+function isAffiliation(person: Name): boolean {
+  const name = person.literal ?? [person.family, person.given].filter(Boolean).join(", ");
+  const segments = name.split(/[,，]/);
+  return /^(?:affiliation|institutional address)\s*[:：]/i.test(name) ||
+    (institution.test(name) && (segments.length >= 3 || (segments.length === 2 && /\b\d{4,6}\b/.test(name))));
+}
 
 export function cleanCitationAuthors(authors?: Name[]): Name[] | undefined {
   // Some publishers deposit department addresses as corporate authors.
-  if (!authors?.some(person => person.given && person.family)) return authors;
-  return authors.filter(person =>
-    person.given || person.family || !person.literal || !affiliationAddress.test(person.literal));
+  if (!authors?.some(person => person.given && person.family && !isAffiliation(person))) return authors;
+  return authors.filter(person => !isAffiliation(person));
 }
 
 export type DateParts = { "date-parts": number[][] };
@@ -31,7 +39,27 @@ export type Reference = {
   archive?: string;
   archive_location?: string;
   language?: string;
+  publisherVerified?: boolean;
 };
+
+export function publisherAuthors(names: string[], existing?: Name[]): Name[] | undefined {
+  const authors = names.map(literal => ({ literal })).filter(person => !isAffiliation(person));
+  if (!authors.length) return existing;
+  const known = new Map<string, Name>();
+  for (const name of existing ?? []) {
+    const parts = [name.given, name.family].filter(Boolean);
+    known.set(normalizedTitle(name.literal ?? parts.join(" ")), name);
+    known.set(normalizedTitle(name.literal ?? parts.reverse().join(" ")), name);
+  }
+  if (authors.length < (existing?.length ?? 0)) {
+    const confirmed = new Set(authors.map(name => known.get(normalizedTitle(name.literal))));
+    if (existing?.some(name => !confirmed.has(name) && !(name.literal && institution.test(name.literal)))) return existing;
+  }
+  return authors.map(name => {
+    if (/^[^,]+,\s*[^,]+$/.test(name.literal)) return nameFromString(name.literal);
+    return known.get(normalizedTitle(name.literal)) ?? name;
+  });
+}
 export type InputKind = "doi" | "arxiv" | "isbn" | "pmid" | "url" | "title";
 export type LookupResult = {
   kind: InputKind;
@@ -41,6 +69,42 @@ export type LookupResult = {
   message?: string;
   retryable?: boolean;
 };
+
+type CitationCorrection = {
+  volume?: string;
+  issue?: string;
+  page?: string;
+  earlyPage?: string;
+  journal?: string;
+  previousJournal?: string;
+  reversedAuthors?: Name[];
+};
+const corrections: Readonly<Record<string, CitationCorrection>> = citationCorrections;
+
+export function normalizedDoi(value?: string): string | undefined {
+  return value?.trim().replace(/^(?:https?:\/\/(?:dx\.)?doi\.org\/|doi\s*[:：]\s*)/i, "").toLowerCase() || undefined;
+}
+
+export function correctCitationMetadata(item: Reference): Reference {
+  const author = cleanCitationAuthors(item.author);
+  const doi = normalizedDoi(item.DOI);
+  const correction = item.type === "article-journal" && doi ? corrections[doi] : undefined;
+  if (!correction) return { ...item, author };
+
+  const journal = item["container-title"];
+  const page = item.page?.replace(/\s+/g, "").replace(/[-–—]+/g, "-");
+  return {
+    ...item,
+    author: author?.map(person => correction.reversedAuthors?.find(
+      name => person.given === name.family && person.family === name.given && !person.literal,
+    ) ?? person),
+    "container-title": correction.journal && (!journal || journal === correction.previousJournal) ? correction.journal : journal,
+    volume: item.volume ?? correction.volume,
+    issue: item.issue ?? correction.issue,
+    page: !item.page || page === correction.earlyPage ? correction.page ?? item.page : item.page,
+  };
+}
+
 export const batchLimit = 50;
 export const referenceInputLimit = 3000;
 export const labels: Record<InputKind, string> = {
@@ -54,7 +118,7 @@ export function normalizeReferenceInput(value: string): string {
 }
 
 export function splitReferenceList(value: string, eachLine = false): string[] {
-  const lines = value.split(/\r\n|\r|\n/).map(line => line.trim()).filter(
+  const lines = value.split(/\r\n|\r|\n/).map(line => line.trim().replace(/(?<!\\)\\$/, "").trimEnd()).filter(
     line => !/^(?:参考文献|references|bibliography|works cited)\s*[:：]?$/i.test(line),
   );
   if (eachLine) return lines.map(normalizeReferenceInput).filter(Boolean);
@@ -73,6 +137,16 @@ export function splitReferenceList(value: string, eachLine = false): string[] {
   const groups = lines.join("\n").trim().split(/\n{2,}/);
   if (groups.length > 1) return groups.map(group => group.replace(/\n/g, " "));
   return lines.filter(Boolean);
+}
+
+export function quotedCitation(value: string) {
+  const match = /[“"「『]([\s\S]{8,}?)[”"」』]/.exec(value);
+  if (!match) return undefined;
+  const before = value.slice(0, match.index);
+  const after = value.slice(match.index + match[0].length);
+  if (!/\b(?:18|19|20)\d{2}\b/.test(before + " " + after)) return undefined;
+  const title = match[1].replace(/[,.，。]+\s*$/, "").replace(/\s+/g, " ").trim();
+  return { title, authors: before, publication: after };
 }
 
 function stripEnd(value: string): string {

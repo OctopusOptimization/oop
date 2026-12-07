@@ -1,14 +1,17 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Channel, invoke, isTauri } from "@tauri-apps/api/core";
-import { ArrowUpCircle, BookOpen, CircleHelp, Copy, ExternalLink, FolderOpen, HardDrive, LayoutGrid, ListTodo, MessageSquare, Monitor, Moon, Palette, RefreshCw, Scale, ScrollText, Search, Settings, Sun, X, type LucideIcon } from "lucide-react";
+import { ArrowUpCircle, BookOpen, CircleHelp, Copy, ExternalLink, FileText, FolderOpen, HardDrive, LayoutGrid, ListTodo, MessageSquare, Monitor, Moon, Palette, RefreshCw, Scale, ScrollText, Search, Settings, Sun, X, type LucideIcon } from "lucide-react";
 import Image from "next/image";
 import { JournalSettingsPanels } from "../components/journal-settings";
+import { CitationFieldSettings } from "../components/bibtex-field-options";
 import { desktopTools } from "../components/studio-header";
 import { defaultDueTime } from "./project-data";
 import { TaskOptionSettings } from "./task-option-settings";
 import "./settings.css";
 
 const storageKey = "oop.settings.v1";
+const updateCheckInterval = 30 * 60 * 1000;
+const updateRetryInterval = 5 * 60 * 1000;
 export const colorModes = [
   { id: "system", label: "系统", icon: Monitor },
   { id: "light", label: "浅色", icon: Sun },
@@ -20,6 +23,7 @@ const categories = [
   { id: "general", label: "通用", icon: Settings, search: "默认启动页 打开 启动 关闭 退出 最小化 系统托盘 任务栏 后台运行" },
   { id: "appearance", label: "外观", icon: Palette, search: "颜色模式 系统 浅色 深色 主题 程序坞位置 左侧 底部 右侧 背景 纯色 圆点 网格" },
   { id: "tasks", label: "待办", icon: ListTodo, search: "任务 新建 默认 截止时间 日期 时分 状态 优先级 自定义 选项 颜色" },
+  { id: "citations", label: "文献与引文", icon: FileText, search: "文献检索 BibTeX 字段 标题 作者 期刊 卷 期 页码 年份 DOI 导出" },
   { id: "journals", label: "期刊检索", icon: BookOpen, search: "easyScholar SecretKey 密钥 影响因子 JCR 中科院 分区表 导入 CSV" },
   { id: "storage", label: "数据存储", icon: HardDrive, search: "数据目录 打开文件夹 安装目录 本地 路径" },
   { id: "about", label: "帮助与关于", icon: CircleHelp, search: "OOP GitHub 项目 源码 使用说明 文档 发布记录 反馈 表单 许可 MIT 软件更新 检查更新 启动时检查更新 自动更新 版本 下载 安装" },
@@ -95,19 +99,28 @@ export function useDesktopSettings() {
   const [checking, setChecking] = useState(false);
   const [progress, setProgress] = useState<UpdateProgress>();
   const pending = useRef(false);
+  const nextAutomaticCheck = useRef(0);
   const native = isTauri();
 
   const check = useCallback(async () => {
     if (!native || pending.current) return;
     pending.current = true;
+    nextAutomaticCheck.current = Date.now() + updateCheckInterval;
     setNotice("");
-    setAvailable(undefined);
     setChecking(true);
     try {
       const result = await invoke<UpdateCheck>("check_app_update");
       if (result.status === "available") setAvailable(result);
-      else setNotice(result.status === "current" ? "当前已是最新版本。" : "更新源暂时没有可用的发布版本。");
+      else if (result.status === "current") {
+        setAvailable(undefined);
+        setNotice("当前已是最新版本。");
+      } else {
+        nextAutomaticCheck.current = Date.now() + updateRetryInterval;
+        setAvailable(undefined);
+        setNotice("更新源暂时没有可用的发布版本。");
+      }
     } catch (error) {
+      nextAutomaticCheck.current = Date.now() + updateRetryInterval;
       setNotice(typeof error === "string" ? error : "暂时无法检查更新。");
     } finally {
       pending.current = false;
@@ -118,12 +131,25 @@ export function useDesktopSettings() {
   useEffect(() => {
     if (!native) return;
     void invoke<DesktopInfo>("desktop_info")
-      .then(value => {
-        setInfo(value);
-        if (value.canCheckUpdates && readPreferences().autoCheck) void check();
-      })
+      .then(setInfo)
       .catch(() => setDataNotice("无法读取安装信息。"));
-  }, [native, check]);
+  }, [native]);
+
+  useEffect(() => {
+    if (!info?.canCheckUpdates || !preferences.autoCheck) return;
+    function checkWhenDue() {
+      if (document.visibilityState === "visible" && Date.now() >= nextAutomaticCheck.current) void check();
+    }
+    checkWhenDue();
+    window.addEventListener("focus", checkWhenDue);
+    document.addEventListener("visibilitychange", checkWhenDue);
+    const timer = window.setInterval(checkWhenDue, 60 * 1000);
+    return () => {
+      window.removeEventListener("focus", checkWhenDue);
+      document.removeEventListener("visibilitychange", checkWhenDue);
+      window.clearInterval(timer);
+    };
+  }, [check, info?.canCheckUpdates, preferences.autoCheck]);
 
   useEffect(() => observePreferences(() => setPreferences(readPreferences())), []);
 
@@ -338,6 +364,7 @@ function SettingsContent({ category, settings }: { category: SettingsCategory; s
       </p>
     </div>;
     case "appearance": return <AppearanceSettings {...settings} />;
+    case "citations": return <CitationFieldSettings />;
     case "journals": return <JournalSettingsPanels />;
     case "tasks": return <div className="oop-task-settings">
       <section className="oop-settings-panel">

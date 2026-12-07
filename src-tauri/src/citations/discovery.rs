@@ -3,7 +3,8 @@ use super::{
         array, clean, csl_record, datacite_record, language_of, name_from_string, record_url, text,
         value_date, DateParts, Name, Reference,
     },
-    network::{json, public_url, Clients, ProviderResult},
+    network::{crossref_json, json, public_url, Clients, ProviderResult},
+    providers::verify_publisher_record,
     InputKind, LookupResult,
 };
 use crate::text::normalized_title;
@@ -14,6 +15,30 @@ use serde_json::Value;
 use std::{cmp::Reverse, collections::HashSet, sync::LazyLock};
 
 static YEAR: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\b(?:18|19|20)[0-9]{2}\b").unwrap());
+static QUOTED: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r#"[“"「『]([\s\S]{8,}?)[”"」』]"#).unwrap());
+static VOLUME: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)\bvol(?:ume)?\.?\s*([0-9]+)").unwrap());
+static PAGE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)\b(?:pp?\.|pages?\b|article\b)\s*([a-z]?[0-9]+)").unwrap());
+static START_PAGE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)^[a-z]?[0-9]+").unwrap());
+
+fn quoted_citation(value: &str) -> Option<(&str, &str, &str)> {
+    let parts = QUOTED.captures(value)?;
+    let quoted = parts.get(0)?;
+    let before = &value[..quoted.start()];
+    let after = &value[quoted.end()..];
+    (YEAR.is_match(before) || YEAR.is_match(after)).then_some((
+        parts
+            .get(1)?
+            .as_str()
+            .trim()
+            .trim_end_matches([',', '.', '，', '。'])
+            .trim(),
+        before,
+        after,
+    ))
+}
 
 fn accessed() -> DateParts {
     let today = Utc::now();
@@ -137,7 +162,21 @@ fn rank_candidates(
         partial: bool,
         evidence: u8,
     }
-    let query = normalized_title(value);
+    let quoted = quoted_citation(value);
+    let query = normalized_title(quoted.map_or(value, |(title, _, _)| title));
+    let quoted_metadata = quoted
+        .map(|(_, authors, publication)| normalized_title(&format!("{authors} {publication}")));
+    let quoted_volume = quoted.and_then(|(_, _, publication)| {
+        VOLUME
+            .captures(publication)?
+            .get(1)
+            .map(|value| value.as_str())
+    });
+    let quoted_page = quoted.and_then(|(_, _, publication)| {
+        PAGE.captures(publication)?
+            .get(1)
+            .map(|value| value.as_str())
+    });
     let query_length = query.encode_utf16().count();
     let mut ranked = Vec::new();
     for item in candidates {
@@ -147,10 +186,13 @@ fn rank_candidates(
         }
         let title_length = title.encode_utf16().count();
         let position = query.find(&title);
-        let metadata = match position {
-            Some(start) => format!("{} {}", &query[..start], &query[start + title.len()..]),
-            None => query.clone(),
-        };
+        let metadata = quoted_metadata
+            .as_deref()
+            .map(str::to_owned)
+            .unwrap_or_else(|| match position {
+                Some(start) => format!("{} {}", &query[..start], &query[start + title.len()..]),
+                None => query.clone(),
+            });
         let matching_year = [item.year(), item.online_year]
             .into_iter()
             .flatten()
@@ -167,25 +209,40 @@ fn rank_candidates(
         });
         let venue = normalized_title(item.container.as_deref().unwrap_or_default());
         let matching_venue = venue.encode_utf16().count() >= 4 && metadata.contains(&venue);
+        let matching_locator = quoted_page.is_some_and(|page| {
+            item.page
+                .as_deref()
+                .and_then(|value| START_PAGE.find(value))
+                .is_some_and(|start| start.as_str().eq_ignore_ascii_case(page))
+                && quoted_volume.is_none_or(|volume| item.volume.as_deref() == Some(volume))
+        });
+        let exact = title == query;
         ranked.push(Ranked {
             item,
-            exact: title == query,
+            exact,
             strong: title_length >= 8
-                && position.is_some()
-                && matching_year
-                && (matching_author
-                    || (item.author.as_ref().is_none_or(Vec::is_empty) && matching_venue)),
+                && (if quoted.is_some() {
+                    exact
+                } else {
+                    position.is_some()
+                })
+                && ((matching_year
+                    && (matching_author
+                        || (item.author.as_ref().is_none_or(Vec::is_empty) && matching_venue)))
+                    || (matching_author && matching_venue && matching_locator)),
             partial: title_length.min(query_length) >= 5
                 && (position.is_some() || title.contains(&query)),
             evidence: u8::from(matching_year)
                 + u8::from(matching_author)
-                + u8::from(matching_venue),
+                + u8::from(matching_venue)
+                + u8::from(matching_locator),
         });
     }
     ranked.sort_by_key(|rank| Reverse((rank.exact, rank.strong, rank.partial, rank.evidence)));
     let second = ranked.get(1);
     let selected = ranked.first().and_then(|best| {
-        let unique_exact = best.exact
+        let unique_exact = quoted.is_none()
+            && best.exact
             && !second.is_some_and(|next| next.exact)
             && query_length >= 5
             && (query_length >= 12 || !second.is_some_and(|next| next.partial));
@@ -201,22 +258,30 @@ fn rank_candidates(
     (selected, ordered)
 }
 
+async fn crossref_search(clients: &Clients, field: &str, value: &str) -> ProviderResult<Value> {
+    let request = clients.registry.get("https://api.crossref.org/works").query(&[
+        (field, value), ("rows", "8"),
+        ("select", "DOI,title,author,issued,published,published-print,published-online,container-title,publisher,volume,issue,page,article-number,type,URL,ISBN,resource"),
+    ]);
+    crossref_json(clients, request).await
+}
+
 pub async fn title(clients: &Clients, value: &str) -> ProviderResult<LookupResult> {
+    let quoted = quoted_citation(value);
+    let metadata = quoted.map(|(_, authors, publication)| format!("{authors} {publication}"));
     let years: HashSet<u16> = YEAR
-        .find_iter(value)
+        .find_iter(metadata.as_deref().unwrap_or(value))
         .filter_map(|year| year.as_str().parse().ok())
         .collect();
-    let is_citation = !years.is_empty()
-        && value.contains(['.', '。', ';', '；', ',', '，', '(', ')', '（', '）']);
-    let query_field = if is_citation {
+    let is_citation = quoted.is_some()
+        || (!years.is_empty()
+            && value.contains(['.', '。', ';', '；', ',', '，', '(', ')', '（', '）']));
+    let query_field = if is_citation && quoted.is_none() {
         "query.bibliographic"
     } else {
         "query.title"
     };
-    let request = clients.registry.get("https://api.crossref.org/works").query(&[
-        (query_field, value), ("rows", "8"),
-        ("select", "DOI,title,author,issued,published,published-print,published-online,container-title,publisher,volume,issue,page,article-number,type,URL,ISBN"),
-    ]);
+    let query = quoted.map_or(value, |(title, _, _)| title);
     let datacite = async {
         if is_citation || value.encode_utf16().count() > 300 {
             return Ok(Value::Null);
@@ -231,7 +296,12 @@ pub async fn title(clients: &Clients, value: &str) -> ProviderResult<LookupResul
         )
         .await
     };
-    let (crossref, datacite) = tokio::join!(json(request), datacite);
+    let (mut crossref, datacite) =
+        tokio::join!(crossref_search(clients, query_field, query), datacite);
+    let used_bibliographic_fallback = crossref.is_err() && quoted.is_some();
+    if used_bibliographic_fallback {
+        crossref = crossref_search(clients, "query.bibliographic", value).await;
+    }
     let datacite = datacite.unwrap_or_default();
     let supplement: Vec<_> = array(&datacite["data"])
         .iter()
@@ -260,7 +330,29 @@ pub async fn title(clients: &Clients, value: &str) -> ProviderResult<LookupResul
             )
         })
         .collect();
-    let (item, candidates) = rank_candidates(value, &years, &candidates);
+    let (mut item, mut candidates) = rank_candidates(value, &years, &candidates);
+    if item.is_none() && quoted.is_some() && !used_bibliographic_fallback {
+        if let Ok(result) = crossref_search(clients, "query.bibliographic", value).await {
+            let records = array(&result["message"]["items"])
+                .iter()
+                .filter_map(csl_record)
+                .collect::<Vec<_>>();
+            let (fallback, matches) = rank_candidates(value, &years, &records);
+            if fallback.is_some() || candidates.is_empty() {
+                item = fallback;
+                candidates = matches;
+            }
+        }
+    }
+    if let Some(item) = &mut item {
+        verify_publisher_record(clients, item).await;
+        if let Some(candidate) = candidates
+            .iter_mut()
+            .find(|candidate| candidate.id == item.id)
+        {
+            *candidate = item.clone();
+        }
+    }
     let message = if item.is_some() {
         None
     } else if candidates.is_empty() {
@@ -282,6 +374,35 @@ pub async fn title(clients: &Clients, value: &str) -> ProviderResult<LookupResul
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn quoted_reference_uses_title_author_and_published_locator() {
+        let citation = "H. Jiao, B. Li, and W. Yang, “A criterion-space branch-reduction-bound algorithm for solving\n+                        generalized multiplicative problems,” Journal of Global Optimization, vol. 89, no. 3, pp. 597–632, 2024.";
+        let (title, _, _) = quoted_citation(citation).unwrap();
+        assert!(title.ends_with("problems"));
+        let valid = csl_record(&json!({
+            "DOI": "10.1007/s10898-023-01358-w",
+            "title": ["A criterion-space branch-reduction-bound algorithm for solving generalized multiplicative problems"],
+            "author": [{"family": "Jiao"}],
+            "container-title": ["Journal of Global Optimization"],
+            "volume": "89", "page": "597-632", "issued": {"date-parts": [[2023]]}
+        })).unwrap();
+        let unrelated = csl_record(&json!({
+            "DOI": "10.1007/other",
+            "title": ["A criterion-space branch-reduction-bound algorithm for solving generalized multiplicative problems"],
+            "author": [{"family": "Smith"}],
+            "container-title": ["Journal of Global Optimization"],
+            "volume": "89", "page": "471-480", "issued": {"date-parts": [[2024]]}
+        })).unwrap();
+        let years = HashSet::from([2024]);
+        let (item, _) = rank_candidates(citation, &years, std::slice::from_ref(&unrelated));
+        assert!(item.is_none());
+        let (item, _) = rank_candidates(citation, &years, &[unrelated, valid]);
+        assert_eq!(
+            item.unwrap().doi.as_deref(),
+            Some("10.1007/s10898-023-01358-w")
+        );
+    }
 
     #[test]
     fn discards_affiliation_addresses_in_mixed_author_lists() {
@@ -308,6 +429,64 @@ mod tests {
             names,
             ["Jing", "Gao", "Huang", "Center for Research Transparency"]
         );
+    }
+
+    #[test]
+    fn corrects_aims_affiliation_and_reversed_names_from_crossref() {
+        let item = csl_record(&json!({
+            "type": "journal-article",
+            "DOI": "10.3934/jimo.2013.9.243",
+            "title": ["An outcome space algorithm for minimizing the product of two convex functions over a convex set"],
+            "container-title": ["Journal of Industrial &amp; Management Optimization"],
+            "author": [
+                {"given": "Nguyen", "family": "Thi Bach Kim"},
+                {"name": ",School of Applied Mathematics and Informatics, Hanoi University of Science and Technology, N01 Dai Co Viet, Hai Ba Trung, Hanoi"},
+                {"given": "Nguyen", "family": "Canh Nam"},
+                {"given": "Le", "family": "Quang Thuy"}
+            ]
+        }))
+        .unwrap();
+        let names: Vec<_> = item
+            .author
+            .iter()
+            .flatten()
+            .map(|name| {
+                (
+                    name.family.as_deref().unwrap(),
+                    name.given.as_deref().unwrap(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            names,
+            [
+                ("Nguyen", "Thi Bach Kim"),
+                ("Nguyen", "Canh Nam"),
+                ("Le", "Quang Thuy")
+            ]
+        );
+        assert_eq!(
+            item.container.as_deref(),
+            Some("Journal of Industrial and Management Optimization")
+        );
+    }
+
+    #[test]
+    fn restores_final_ieee_pagination_for_the_matching_doi() {
+        let mut record = json!({
+            "type": "journal-article",
+            "DOI": "10.1109/TWC.2012.060412.111829",
+            "title": ["Framework for Link-Level Energy Efficiency Optimization with Informed Transmitter"],
+            "page": "1-12"
+        });
+        let item = csl_record(&record).unwrap();
+        assert_eq!(item.volume.as_deref(), Some("11"));
+        assert_eq!(item.issue.as_deref(), Some("8"));
+        assert_eq!(item.page.as_deref(), Some("2946-2957"));
+        record["DOI"] = json!("10.1109/other");
+        let item = csl_record(&record).unwrap();
+        assert!(item.volume.is_none());
+        assert_eq!(item.page.as_deref(), Some("1-12"));
     }
 
     #[test]

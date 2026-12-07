@@ -1,10 +1,10 @@
-import { authorLabel, normalizedTitle, yearOf, type Reference } from "./references";
+import { authorLabel, correctCitationMetadata, normalizedDoi, normalizedTitle, yearOf, type Reference } from "./references";
 
 export type SavedReference = { item: Reference; savedAt: number };
 const prefix = "oop.literature.v1:";
 
 export function referenceKey(item: Reference) {
-  const doi = item.DOI?.trim().replace(/^(?:https?:\/\/(?:dx\.)?doi\.org\/|doi\s*[:：]\s*)/i, "").toLowerCase();
+  const doi = normalizedDoi(item.DOI);
   if (doi) return `doi:${doi}`;
   if (item.PMID) return `pmid:${item.PMID.trim()}`;
   if (item.ISBN) return `isbn:${item.ISBN.replace(/[\s-]/g, "").toUpperCase()}`;
@@ -23,7 +23,9 @@ export function readLiteratureLibrary(storage: Storage): SavedReference[] {
     if (!key?.startsWith(prefix)) continue;
     try {
       const record = JSON.parse(storage.getItem(key) ?? "null") as SavedReference | null;
-      if (record?.item && typeof record.item.title === "string" && Number.isFinite(record.savedAt)) items.push(record);
+      if (record?.item && typeof record.item.title === "string" && Number.isFinite(record.savedAt)) {
+        items.push({ ...record, item: correctCitationMetadata(record.item) });
+      }
     } catch {
       // Keep other saved records available if a single local entry cannot be read.
     }

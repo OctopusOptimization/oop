@@ -1,7 +1,7 @@
 import { XMLParser } from "fast-xml-parser";
 import { load } from "cheerio/slim";
 import {
-  cleanCitationAuthors, identify, nameFromString, normalizedTitle, textDate, yearOf,
+  cleanCitationAuthors, correctCitationMetadata, identify, nameFromString, normalizedDoi, normalizedTitle, publisherAuthors, quotedCitation, textDate, yearOf,
   type DateParts, type LookupResult, type Name, type Reference,
 } from "./references";
 
@@ -56,8 +56,48 @@ async function request(url: string | URL, init?: RequestInit): Promise<Response 
   return response;
 }
 async function json(url: string | URL, init?: RequestInit): Promise<Feed> {
+  if (new URL(url).hostname === "api.crossref.org") return crossrefJson(url);
   const response = await request(url, init);
   return asObject(response && await response.json());
+}
+
+let crossrefQueue = Promise.resolve();
+let nextCrossrefRequest = 0;
+
+function crossrefJson(url: string | URL): Promise<Feed> {
+  const job = crossrefQueue.then(async () => {
+    for (const attempt of [0, 1]) {
+      const delay = nextCrossrefRequest - Date.now();
+      if (delay > 3000) throw new Error("Crossref temporarily rate limited");
+      if (delay > 0) await new Promise(resolve => setTimeout(resolve, delay));
+      nextCrossrefRequest = Date.now() + 250;
+      let response: Response;
+      try {
+        response = await fetch(url, { signal: AbortSignal.timeout(6500) });
+      } catch (error) {
+        if (attempt) throw error;
+        nextCrossrefRequest = Date.now() + 900;
+        continue;
+      }
+      if (!response.ok) {
+        await response.body?.cancel();
+        if (response.status === 404 || response.status === 410) return {};
+        if ([429, 502, 503, 504].includes(response.status)) {
+          const retryAfter = response.headers.get("retry-after");
+          const seconds = Number(retryAfter);
+          const requested = retryAfter ? (/^\d+$/.test(retryAfter) ? seconds * 1000 : Date.parse(retryAfter) - Date.now()) : NaN;
+          const wait = Number.isFinite(requested) ? Math.max(900, requested) : 1250;
+          nextCrossrefRequest = Date.now() + wait;
+          if (!attempt && wait <= 3000) continue;
+        }
+        throw new Error("Provider error " + response.status);
+      }
+      return asObject(await response.json());
+    }
+    throw new Error("Crossref unavailable");
+  });
+  crossrefQueue = job.then(() => undefined, () => undefined);
+  return job;
 }
 function doiLink(doi: string): string {
   return "https://doi.org/" + doi.split("/").map(encodeURIComponent).join("/");
@@ -83,7 +123,7 @@ function cslRecord(value: unknown): Reference | undefined {
     ? dateParts(issueData["published-print"]) ?? dateParts(issueData["published-online"]) ??
       (volume || issue ? dateParts(data["published-print"]) : undefined)
     : undefined;
-  return {
+  return correctCitationMetadata({
     id: doi ?? (string(data.id) || normalizedTitle(title)),
     type: kind, title,
     author: authors(data.author),
@@ -96,17 +136,25 @@ function cslRecord(value: unknown): Reference | undefined {
     ISBN: string(asArray(data.ISBN)[0]), PMID: string(data.PMID),
     URL: doi && /^https?:\/\/(?:dx\.)?doi\.org\//i.test(string(data.URL) ?? "") ? undefined : safeHttp(string(data.URL)),
     language: languageOf(title, string(data.language)), genre: cleanText(data.genre),
-  };
+  });
 }
 
 async function lookupDoi(doi: string): Promise<Reference | undefined> {
+  let item: Reference | undefined;
+  let url: string | undefined;
   try {
     const data = await json(doiLink(doi), { headers: { Accept: "application/vnd.citationstyles.csl+json" } });
-    const item = cslRecord(data);
-    if (item) return { ...item, id: doi, DOI: item.DOI ?? doi };
+    item = cslRecord(data);
+    if (item?.DOI && normalizedDoi(item.DOI) !== normalizedDoi(doi)) item = undefined;
+    url = publisherResource(data);
   } catch {}
-  const data = await json("https://api.crossref.org/works/" + encodeURIComponent(doi));
-  return cslRecord(data.message);
+  if (!item) {
+    const data = asObject((await json("https://api.crossref.org/works/" + encodeURIComponent(doi))).message);
+    item = cslRecord(data);
+    url = publisherResource(data);
+  }
+  if (!item || (item.DOI && normalizedDoi(item.DOI) !== normalizedDoi(doi))) return undefined;
+  return verifyPublisherRecord({ ...item, id: doi, DOI: item.DOI ?? doi }, url);
 }
 
 async function firstRecord(...lookups: Promise<Reference | undefined>[]): Promise<Reference | undefined> {
@@ -314,9 +362,9 @@ const zoteroTypes: Record<string, string> = {
   thesis: "thesis", report: "report", blogPost: "post-weblog", webpage: "webpage", encyclopediaArticle: "entry-encyclopedia",
 };
 
-async function directWebPage(initialUrl: URL): Promise<Reference | undefined> {
+async function citationPageHead(initialUrl: URL, timeoutMs: number, allowedUrl: (url: string) => URL | undefined) {
   let url = initialUrl;
-  const signal = AbortSignal.timeout(6500);
+  const signal = AbortSignal.timeout(timeoutMs);
   for (let hops = 0; hops < 4; hops++) {
     const response = await fetch(url, {
       signal, redirect: "manual", headers: { Accept: "text/html,application/xhtml+xml" },
@@ -324,7 +372,7 @@ async function directWebPage(initialUrl: URL): Promise<Reference | undefined> {
     if ([301, 302, 303, 307, 308].includes(response.status)) {
       await response.body?.cancel();
       const location = response.headers.get("location");
-      const next = location && publicWebUrl(new URL(location, url).href);
+      const next = location && allowedUrl(new URL(location, url).href);
       if (!next) return undefined;
       url = next;
       continue;
@@ -349,29 +397,87 @@ async function directWebPage(initialUrl: URL): Promise<Reference | undefined> {
     } finally {
       await reader.cancel();
     }
-    const $ = load(head + decoder.decode());
-    function meta(...keys: string[]) {
-      return keys.map(key => cleanText($('meta[name="' + key + '"], meta[property="' + key + '"]').first().attr("content"))).find(Boolean);
-    }
-    const title = meta("citation_title", "og:title", "twitter:title") ?? cleanText($("title").first().text());
-    if (!title) return undefined;
-    const doi = meta("citation_doi");
-    const journal = meta("citation_journal_title");
-    const authors = $('meta[name="citation_author"], meta[name="author"]').toArray().flatMap(tag => {
-      const author = cleanText($(tag).attr("content"));
-      return author ? [nameFromString(author)] : [];
-    });
-    return {
-      id: initialUrl.href, title, type: journal ? "article-journal" : "webpage",
-      author: authors.length ? authors : undefined, DOI: doi,
-      issued: textDate(meta("citation_publication_date", "citation_date", "article:published_time", "date")),
-      accessed: textDate(new Date().toISOString()),
-      "container-title": journal ?? meta("og:site_name") ?? url.hostname,
-      volume: meta("citation_volume"), issue: meta("citation_issue"),
-      page: [meta("citation_firstpage"), meta("citation_lastpage")].filter(Boolean).join("-") || undefined,
-      URL: url.href, language: languageOf(title, $("html").attr("lang")),
-    };
+    return { $: load(head + decoder.decode()), url };
   }
+}
+
+function metaValues($: ReturnType<typeof load>, key: string): string[] {
+  return $("head meta").toArray().flatMap(tag => {
+    const tagKey = ($(tag).attr("name") ?? $(tag).attr("property"))?.toLowerCase();
+    const content = tagKey === key ? cleanText($(tag).attr("content")) : undefined;
+    return content ? [content] : [];
+  });
+}
+
+const publisherHosts = new Set([
+  "aimsciences.org", "www.aimsciences.org", "aimspress.com", "www.aimspress.com",
+  "ieeexplore.ieee.org", "dl.acm.org", "www.sciencedirect.com", "link.springer.com", "www.nature.com",
+  "onlinelibrary.wiley.com", "www.tandfonline.com", "academic.oup.com", "journals.sagepub.com",
+  "journals.plos.org", "www.frontiersin.org", "www.mdpi.com", "pubs.acs.org", "pubs.rsc.org",
+  "iopscience.iop.org", "www.cambridge.org", "epubs.siam.org", "pubsonline.informs.org", "www.jstage.jst.go.jp",
+]);
+
+function publisherPageUrl(value: string): URL | undefined {
+  const url = publicWebUrl(value);
+  if (!url || !publisherHosts.has(url.hostname)) return undefined;
+  url.protocol = "https:";
+  return url;
+}
+
+function publisherResource(data: Feed): string | undefined {
+  return string(asObject(asObject(data.resource).primary).URL) ?? string(data.URL);
+}
+
+async function verifyPublisherRecord(item: Reference, resource?: string): Promise<Reference> {
+  if (item.type !== "article-journal" || !item.DOI || !resource) return item;
+  const url = publisherPageUrl(resource);
+  if (!url) return item;
+  try {
+    const document = await citationPageHead(url, 1800, publisherPageUrl);
+    if (!document) return item;
+    const { $ } = document;
+    const meta = (...keys: string[]) => keys.map(key => metaValues($, key)[0]).find(Boolean);
+    const doi = normalizedDoi(meta("citation_doi", "prism.doi"));
+    const title = meta("citation_title");
+    if (doi !== normalizedDoi(item.DOI) || !title || normalizedTitle(title) !== normalizedTitle(item.title)) return item;
+    const journal = meta("citation_journal_title", "prism.publicationname");
+    const author = publisherAuthors(metaValues($, "citation_author"), item.author);
+    const volume = meta("citation_volume", "prism.volume");
+    const issue = meta("citation_issue", "prism.number");
+    const first = meta("citation_firstpage", "prism.startingpage");
+    const last = meta("citation_lastpage", "prism.endingpage");
+    const page = (first && last ? (first === last ? first : first + "-" + last) : undefined) ??
+      meta("citation_article_number") ?? item.page ?? first;
+    const issued = textDate(meta("citation_cover_date", "prism.coverdate")) ??
+      item.issued ?? textDate(meta("citation_publication_date", "citation_date"));
+    return { ...item, author, "container-title": journal ?? item["container-title"],
+      volume: volume ?? item.volume, issue: issue ?? item.issue, page, issued, publisherVerified: true };
+  } catch {
+    return item;
+  }
+}
+
+async function directWebPage(initialUrl: URL): Promise<Reference | undefined> {
+  const document = await citationPageHead(initialUrl, 6500, publicWebUrl);
+  if (!document) return undefined;
+  const { $, url } = document;
+  const meta = (...keys: string[]) => keys.map(key => metaValues($, key)[0]).find(Boolean);
+  const title = meta("citation_title", "og:title", "twitter:title") ?? cleanText($("title").first().text());
+  if (!title) return undefined;
+  const doi = meta("citation_doi");
+  const journal = meta("citation_journal_title");
+  const names = metaValues($, "citation_author");
+  return {
+    id: initialUrl.href, title, type: journal ? "article-journal" : "webpage",
+    author: names.length ? publisherAuthors(names) : metaValues($, "author").map(nameFromString),
+    DOI: doi,
+    issued: textDate(meta("citation_publication_date", "citation_date", "article:published_time", "date")),
+    accessed: textDate(new Date().toISOString()),
+    "container-title": journal ?? meta("og:site_name") ?? url.hostname,
+    volume: meta("citation_volume"), issue: meta("citation_issue"),
+    page: [meta("citation_firstpage"), meta("citation_lastpage")].filter(Boolean).join("-") || undefined,
+    URL: url.href, language: languageOf(title, $("html").attr("lang")),
+  };
 }
 
 async function lookupWeb(value: string): Promise<{ item?: Reference; source: string }> {
@@ -426,13 +532,15 @@ async function lookupWeb(value: string): Promise<{ item?: Reference; source: str
   };
 }
 
-async function titleMatches(value: string): Promise<LookupResult> {
+async function titleMatches(value: string, useFullCitation = false): Promise<LookupResult> {
   const url = new URL("https://api.crossref.org/works");
-  const years = new Set(value.match(/\b(?:18|19|20)\d{2}\b/g));
-  const citation = years.size > 0 && /[.。;；,，()（）]/.test(value);
+  const quoted = quotedCitation(value);
+  const years = new Set((quoted ? quoted.authors + " " + quoted.publication : value).match(/\b(?:18|19|20)\d{2}\b/g));
+  const citation = !!quoted || (years.size > 0 && /[.。;；,，()（）]/.test(value));
+  const query = quoted && !useFullCitation ? quoted.title : value;
   url.search = new URLSearchParams({
-    [citation ? "query.bibliographic" : "query.title"]: value, rows: "8",
-    select: "DOI,title,author,issued,published,published-print,published-online,container-title,publisher,volume,issue,page,article-number,type,URL,ISBN",
+    [citation && (!quoted || useFullCitation) ? "query.bibliographic" : "query.title"]: query, rows: "8",
+    select: "DOI,title,author,issued,published,published-print,published-online,container-title,publisher,volume,issue,page,article-number,type,URL,ISBN,resource",
   }).toString();
   const search = await Promise.allSettled([
     json(url),
@@ -449,22 +557,28 @@ async function titleMatches(value: string): Promise<LookupResult> {
     const item = dataCiteRecord(value);
     return item ? [item] : [];
   }) : [];
-  if (crossref.status === "rejected" && !supplemental.length) throw crossref.reason;
-  const text = normalizedTitle(value);
+  if (crossref.status === "rejected" && !supplemental.length) {
+    if (quoted && !useFullCitation) return titleMatches(value, true);
+    throw crossref.reason;
+  }
+  const text = normalizedTitle(quoted?.title ?? value);
+  const quotedMetadata = quoted && normalizedTitle(quoted.authors + " " + quoted.publication);
+  const quotedVolume = quoted?.publication.match(/\bvol(?:ume)?\.?\s*(\d+)/i)?.[1];
+  const quotedPage = quoted?.publication.match(/\b(?:pp?\.|pages?\b|article\b)\s*([a-z]?\d+)/i)?.[1]?.toLowerCase();
   const seen = new Set<string>();
   const records = asArray(data.items).flatMap(value => {
     const item = cslRecord(value);
     const onlineYear = dateParts(asObject(value)["published-online"])?.["date-parts"][0][0];
-    return item ? [{ item, onlineYear }] : [];
+    return item ? [{ item, onlineYear, resource: publisherResource(asObject(value)) }] : [];
   });
-  const candidates = [...records, ...supplemental.map(item => ({ item, onlineYear: undefined }))].flatMap(({ item, onlineYear }) => {
+  const candidates = [...records, ...supplemental.map(item => ({ item, onlineYear: undefined, resource: undefined }))].flatMap(({ item, onlineYear, resource }) => {
     const key = item.DOI?.toLowerCase() ?? item.id;
     if (seen.has(key)) return [];
     seen.add(key);
     const title = normalizedTitle(item.title);
     if (!title) return [];
     const position = text.indexOf(title);
-    const metadata = position < 0 ? text : text.slice(0, position) + " " + text.slice(position + title.length);
+    const metadata = quotedMetadata ?? (position < 0 ? text : text.slice(0, position) + " " + text.slice(position + title.length));
     const matchingYear = [yearOf(item), onlineYear].some(year => {
       const value = String(year ?? "");
       return years.has(value) && metadata.includes(value);
@@ -475,21 +589,32 @@ async function titleMatches(value: string): Promise<LookupResult> {
     });
     const venue = normalizedTitle(item["container-title"] ?? "");
     const matchingVenue = venue.length >= 4 && metadata.includes(venue);
-    const evidence = Number(matchingYear) + Number(matchingAuthor) + Number(matchingVenue);
     const exact = title === text;
-    const strong = title.length >= 8 && position >= 0 && matchingYear &&
-      (matchingAuthor || (!item.author?.length && matchingVenue));
+    const matchingLocator = !!quotedPage && item.page?.match(/^[a-z]?\d+/i)?.[0]?.toLowerCase() === quotedPage &&
+      (!quotedVolume || quotedVolume === item.volume);
+    const evidence = Number(matchingYear) + Number(matchingAuthor) + Number(matchingVenue) + Number(matchingLocator);
+    const strong = title.length >= 8 && (quoted ? exact : position >= 0) && (
+      (matchingYear && (matchingAuthor || (!item.author?.length && matchingVenue))) ||
+      (matchingAuthor && matchingVenue && matchingLocator)
+    );
     const partial = Math.min(title.length, text.length) >= 5 && (position >= 0 || title.includes(text));
-    return [{ item, exact, strong, partial, evidence }];
+    return [{ item, resource, exact, strong, partial, evidence }];
   });
   const tier = (candidate: typeof candidates[number]) => candidate.exact ? 3 : candidate.strong ? 2 : candidate.partial ? 1 : 0;
   candidates.sort((a, b) => tier(b) - tier(a) || b.evidence - a.evidence);
   const matches = candidates.slice(0, 5).map(candidate => candidate.item);
   const [best, second] = candidates;
   const source = supplemental.length ? "Crossref / DataCite" : "Crossref";
-  const uniqueExact = best?.exact && !second?.exact && text.length >= 5 && (text.length >= 12 || !second?.partial);
+  const uniqueExact = !quoted && best?.exact && !second?.exact && text.length >= 5 && (text.length >= 12 || !second?.partial);
   const uniqueStrong = best?.strong && (!second?.strong || best.evidence > second.evidence);
-  if (uniqueExact || uniqueStrong) return { kind: "title", source, item: best.item, candidates: matches };
+  if (uniqueExact || uniqueStrong) {
+    const item = await verifyPublisherRecord(best.item, best.resource);
+    return { kind: "title", source, item, candidates: matches.map(candidate => candidate === best.item ? item : candidate) };
+  }
+  if (quoted && !useFullCitation) {
+    const fallback = await titleMatches(value, true).catch(() => undefined);
+    if (fallback?.item || (!matches.length && fallback?.candidates?.length)) return fallback;
+  }
   return {
     kind: "title", source, candidates: matches,
     message: matches.length ? "请选择与原文对应的记录，或手动补录。" : "没有查到记录，可以手动补录。",

@@ -1,9 +1,12 @@
 use super::{
     model::{
-        array, clean, clean_str, csl_record, datacite_record, first, language_of, name_from_string,
-        nonempty, record_url, text, text_date, value_date, Name, Reference,
+        array, clean, clean_str, csl_record, datacite_record, first, is_affiliation,
+        is_institutional_author, language_of, name_from_string, nonempty, record_url, text,
+        text_date, value_date, Name, Reference,
     },
-    network::{bytes, endpoint, json, Clients, ProviderResult},
+    network::{
+        bytes, crossref_json, endpoint, json, public_url, publisher_head, Clients, ProviderResult,
+    },
 };
 use crate::text::normalized_title;
 use futures_util::{future::BoxFuture, stream::FuturesUnordered, FutureExt, StreamExt};
@@ -11,7 +14,10 @@ use regex::Regex;
 use reqwest::Url;
 use roxmltree::{Document, Node, ParsingOptions};
 use scraper::{Html, Selector};
-use std::sync::LazyLock;
+use std::{
+    collections::{HashMap, HashSet},
+    sync::LazyLock,
+};
 
 pub type Found = ProviderResult<Option<Reference>>;
 static VERSION: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)v[0-9]+$").unwrap());
@@ -28,16 +34,175 @@ pub async fn doi(clients: &Clients, doi: &str) -> Found {
         .get(resolver)
         .header("Accept", "application/vnd.citationstyles.csl+json");
     if let Ok(value) = json(negotiated).await {
-        if let Some(mut item) = csl_record(&value) {
+        if let Some(mut item) = csl_record(&value).filter(|item| {
+            item.doi
+                .as_deref()
+                .is_none_or(|value| value.eq_ignore_ascii_case(doi))
+        }) {
             item.id = doi.to_owned();
             item.doi.get_or_insert_with(|| doi.to_owned());
+            verify_publisher_record(clients, &mut item).await;
             return Ok(Some(item));
         }
     }
     let request = clients
         .registry
         .get(endpoint("https://api.crossref.org/works", doi));
-    Ok(csl_record(&json(request).await?["message"]))
+    let mut item = csl_record(&crossref_json(clients, request).await?["message"]).filter(|item| {
+        item.doi
+            .as_deref()
+            .is_some_and(|value| value.eq_ignore_ascii_case(doi))
+    });
+    if let Some(item) = &mut item {
+        verify_publisher_record(clients, item).await;
+    }
+    Ok(item)
+}
+
+pub async fn verify_publisher_record(clients: &Clients, item: &mut Reference) {
+    if item.kind != "article-journal" || item.doi.is_none() {
+        return;
+    }
+    let Some(mut url) = item.publisher_resource.as_deref().and_then(public_url) else {
+        return;
+    };
+    if matches!(url.host_str(), Some("doi.org" | "dx.doi.org")) {
+        return;
+    }
+    if url.set_scheme("https").is_ok() {
+        if let Ok(head) = publisher_head(clients, url).await {
+            merge_publisher_metadata(item, &head);
+        }
+    }
+}
+
+fn merge_publisher_metadata(item: &mut Reference, head: &str) {
+    static META: LazyLock<Selector> =
+        LazyLock::new(|| Selector::parse("head meta[content]").expect("citation meta selector"));
+    let document = Html::parse_document(head);
+    let mut fields = HashMap::<String, Vec<String>>::new();
+    for meta in document.select(&META) {
+        let meta = meta.value();
+        if let Some(name) = meta.attr("name").or_else(|| meta.attr("property")) {
+            if let Some(content) = meta.attr("content").and_then(clean_str) {
+                fields
+                    .entry(name.to_ascii_lowercase())
+                    .or_default()
+                    .push(content);
+            }
+        }
+    }
+    let get = |keys: &[&str]| {
+        keys.iter()
+            .find_map(|key| fields.get(*key)?.first().cloned())
+    };
+    let Some(doi) = get(&["citation_doi", "prism.doi"]) else {
+        return;
+    };
+    let doi = doi.trim();
+    let doi = doi
+        .strip_prefix("https://doi.org/")
+        .or_else(|| doi.strip_prefix("http://doi.org/"))
+        .unwrap_or(doi);
+    if !item
+        .doi
+        .as_deref()
+        .is_some_and(|value| value.eq_ignore_ascii_case(doi))
+        || !get(&["citation_title"])
+            .is_some_and(|value| normalized_title(&value) == normalized_title(&item.title))
+    {
+        return;
+    }
+
+    let authors: Vec<_> = fields
+        .get("citation_author")
+        .into_iter()
+        .flatten()
+        .map(|name| Name {
+            literal: Some(name.clone()),
+            ..Name::default()
+        })
+        .filter(|name| !is_affiliation(name))
+        .collect();
+    if !authors.is_empty() {
+        let known: HashMap<_, _> = item
+            .author
+            .iter()
+            .flatten()
+            .flat_map(|name| {
+                let given = name.given.as_deref().unwrap_or_default();
+                let family = name.family.as_deref().unwrap_or_default();
+                [format!("{given} {family}"), format!("{family} {given}")]
+                    .into_iter()
+                    .map(move |value| {
+                        (
+                            normalized_title(name.literal.as_deref().unwrap_or(&value)),
+                            name,
+                        )
+                    })
+            })
+            .collect();
+        let confirmed: HashSet<_> = authors
+            .iter()
+            .filter_map(|name| {
+                let key = normalized_title(name.literal.as_deref()?);
+                known.get(&key).copied()
+            })
+            .collect();
+        if authors.len() >= item.author.as_ref().map_or(0, Vec::len)
+            || item
+                .author
+                .iter()
+                .flatten()
+                .all(|name| confirmed.contains(name) || is_institutional_author(name))
+        {
+            item.author = Some(
+                authors
+                    .into_iter()
+                    .map(|name| {
+                        let literal = name.literal.as_deref().unwrap_or_default();
+                        if literal.split_once(',').is_some_and(|(family, given)| {
+                            !family.trim().is_empty()
+                                && !given.trim().is_empty()
+                                && !given.contains(',')
+                        }) {
+                            return name_from_string(literal);
+                        }
+                        known
+                            .get(&normalized_title(literal))
+                            .map_or(name, |existing| (*existing).clone())
+                    })
+                    .collect(),
+            );
+        }
+    }
+    item.container =
+        get(&["citation_journal_title", "prism.publicationname"]).or_else(|| item.container.take());
+    item.volume = get(&["citation_volume", "prism.volume"]).or_else(|| item.volume.take());
+    item.issue = get(&["citation_issue", "prism.number"]).or_else(|| item.issue.take());
+    let first = get(&["citation_firstpage", "prism.startingpage"]);
+    let last = get(&["citation_lastpage", "prism.endingpage"]);
+    let range = first.as_ref().zip(last).map(|(first, last)| {
+        if first == &last {
+            last
+        } else {
+            format!("{first}-{last}")
+        }
+    });
+    item.page = range
+        .or_else(|| get(&["citation_article_number"]))
+        .or_else(|| item.page.take())
+        .or(first);
+    item.issued = get(&["citation_cover_date", "prism.coverdate"])
+        .as_deref()
+        .and_then(text_date)
+        .or_else(|| item.issued.take())
+        .or_else(|| {
+            get(&["citation_publication_date", "citation_date"])
+                .as_deref()
+                .and_then(text_date)
+        });
+    item.publisher_verified = Some(true);
 }
 
 fn xml(body: &[u8]) -> ProviderResult<Document<'_>> {
@@ -266,7 +431,7 @@ async fn crossref_book(clients: &Clients, isbn: &str) -> Found {
                 "DOI,ISBN,title,type,author,issued,publisher,publisher-location,URL".to_owned(),
             ),
         ]);
-    let result = json(request).await?;
+    let result = crossref_json(clients, request).await?;
     let mut records = array(&result["message"]["items"])
         .iter()
         .filter_map(csl_record)
@@ -468,6 +633,48 @@ pub async fn pmid(clients: &Clients, pmid: &str) -> Found {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn publisher_metadata_updates_new_dois_and_requires_an_exact_match() {
+        let mut item = csl_record(&serde_json::json!({
+            "type": "journal-article",
+            "title": ["An independent test article"],
+            "DOI": "10.1234/check",
+            "author": [{"given": "Amy", "family": "Jones"}, {"name": "Research Collaboration"}, {"name": "North University"}],
+            "page": "1-8",
+            "issued": {"date-parts": [[2024, 12]]}
+        }))
+        .unwrap();
+        let page = r#"<html><head>
+            <meta name="CITATION_DOI" content="10.1234/CHECK">
+            <meta name="citation_title" content="An independent test article">
+            <meta name="citation_author" content="Jones, Amy">
+            <meta name="citation_author" content="Affiliation: Department of Science">
+            <meta name="citation_author" content="Research Collaboration">
+            <meta name="citation_volume" content="20">
+            <meta name="citation_issue" content="3">
+            <meta name="citation_firstpage" content="501">
+            <meta name="citation_lastpage" content="508">
+            <meta name="prism.coverDate" content="2025-03-01">
+        </head></html>"#;
+        merge_publisher_metadata(&mut item, &page.replace("10.1234/CHECK", "10.1234/other"));
+        assert_eq!(item.page.as_deref(), Some("1-8"));
+        assert_eq!(item.publisher_verified, None);
+
+        merge_publisher_metadata(&mut item, page);
+        assert_eq!(item.volume.as_deref(), Some("20"));
+        assert_eq!(item.issue.as_deref(), Some("3"));
+        assert_eq!(item.page.as_deref(), Some("501-508"));
+        assert_eq!(item.year(), Some(2025));
+        let authors = item.author.unwrap();
+        assert_eq!(authors.len(), 2);
+        assert_eq!(authors[0].family.as_deref(), Some("Jones"));
+        assert_eq!(
+            authors[1].literal.as_deref(),
+            Some("Research Collaboration")
+        );
+        assert_eq!(item.publisher_verified, Some(true));
+    }
 
     #[test]
     fn atom_preserves_version_and_nested_title() {

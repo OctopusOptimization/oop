@@ -10,7 +10,7 @@ export async function lookupReferenceRequest(raw: string): Promise<LookupResult>
       return { kind, message: typeof error === "string" ? error : "检索失败，可以重试。" };
     }
   }
-  const signal = AbortSignal.timeout(25000);
+  const signal = AbortSignal.timeout(32000);
   try {
     const response = await fetch("/api/lookup", {
       method: "POST",

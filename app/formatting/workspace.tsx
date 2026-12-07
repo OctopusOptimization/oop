@@ -1,7 +1,8 @@
 "use client";
 
-import { ArrowUpRight, Copy, Download, FileUp, Trash2, WrapText } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { ArrowUpRight, Copy, Download, FileUp, SlidersHorizontal, Trash2, WrapText } from "lucide-react";
+import { useEffect, useId, useRef, useState } from "react";
+import { BibtexFieldOptions, useBibtexFields } from "../../components/bibtex-field-options";
 import { organizeBibtex, type BibtexFinding } from "../../lib/bibtex-organizer";
 import { downloadText } from "../../lib/download-text";
 import { formatLatexFragment } from "../../lib/latex-format";
@@ -18,13 +19,13 @@ const findingLabels = { key: "引文键冲突", doi: "DOI 相同", metadata: "�
 type Mode = "bib" | "latex";
 type Bibliography = Extract<ReturnType<typeof organizeBibtex>, { kind: "success" }>;
 type BibtexMatch = BibtexFinding["matches"][number];
-type BibtexReview = { source: string; bibliography?: Bibliography; error?: string };
+type BibtexReview = { source: string; excluded: readonly string[]; bibliography?: Bibliography; error?: string };
 
-function checkBibtex(source: string, previous?: Bibliography): BibtexReview {
-  const result = organizeBibtex(source);
+function checkBibtex(source: string, excluded: readonly string[], previous?: Bibliography): BibtexReview {
+  const result = organizeBibtex(source, excluded);
   return result.kind === "success"
-    ? { source, bibliography: result }
-    : { source, error: result.error, bibliography: result.reason === "syntax" ? previous : undefined };
+    ? { source, excluded, bibliography: result }
+    : { source, excluded, error: result.error, bibliography: result.reason === "syntax" ? previous : undefined };
 }
 
 export function FormattingWorkspace() {
@@ -38,12 +39,16 @@ export function FormattingWorkspace() {
   const [notice, setNotice] = useState("");
   const [importError, setImportError] = useState("");
   const [exporting, setExporting] = useState(false);
+  const [showFields, setShowFields] = useState(false);
+  const fieldSettings = useBibtexFields("organizer");
+  const { excluded } = fieldSettings;
+  const fieldPanelId = useId();
   const fileInput = useRef<HTMLInputElement>(null);
   const sourceInput = useRef<HTMLTextAreaElement>(null);
   const importRevision = useRef(0);
 
   const bibliography = bibReview?.bibliography;
-  const checking = bibReview !== undefined && bibReview.source !== bib;
+  const checking = bibReview !== undefined && (bibReview.source !== bib || bibReview.excluded !== excluded);
   const currentReport = bibliography !== undefined && !checking && !bibReview?.error;
   const source = mode === "bib" ? bib : latex;
   const output = mode === "bib" ? bibliography?.text : latexResult;
@@ -53,10 +58,11 @@ export function FormattingWorkspace() {
   useEffect(() => {
     if (!checking) return;
     const timer = window.setTimeout(() => {
-      setBibReview(current => current && current.source !== bib ? checkBibtex(bib, current.bibliography) : current);
+      setBibReview(current => current && (current.source !== bib || current.excluded !== excluded)
+        ? checkBibtex(bib, excluded, current.bibliography) : current);
     }, 220);
     return () => window.clearTimeout(timer);
-  }, [bib, checking]);
+  }, [bib, checking, excluded]);
 
   function changeSource(value: string) {
     importRevision.current++;
@@ -96,7 +102,7 @@ export function FormattingWorkspace() {
       return;
     }
     setVisibleFindings(findingsPerPage);
-    setBibReview(checkBibtex(bib, bibliography));
+    setBibReview(checkBibtex(bib, excluded, bibliography));
   }
 
   function locate(match: BibtexMatch) {
@@ -113,7 +119,7 @@ export function FormattingWorkspace() {
     importRevision.current++;
     setBeforeDeletion(bib);
     setBib(next);
-    setBibReview(checkBibtex(next));
+    setBibReview(checkBibtex(next, excluded));
     setImportError("");
     setNotice(`已删除 ${match.key}（第 ${match.line} 行）。`);
   }
@@ -122,7 +128,7 @@ export function FormattingWorkspace() {
     if (beforeDeletion === undefined) return;
     importRevision.current++;
     setBib(beforeDeletion);
-    setBibReview(checkBibtex(beforeDeletion));
+    setBibReview(checkBibtex(beforeDeletion, excluded));
     setBeforeDeletion(undefined);
     setImportError("");
     setNotice("已恢复删除的条目。");
@@ -150,6 +156,10 @@ export function FormattingWorkspace() {
       <div className={styles.actions}>
         <button type="button" className="quiet" onClick={() => changeSource(mode === "bib" ? bibExample : latexExample)}>载入示例</button>
         {mode === "bib" && <>
+          <button type="button" className="button secondary" aria-expanded={showFields} aria-controls={fieldPanelId}
+            onClick={() => setShowFields(value => !value)}>
+            <SlidersHorizontal size={16} aria-hidden="true" /> 字段设置
+          </button>
           <input ref={fileInput} type="file" accept=".bib" hidden onChange={event => {
             void importFile(event.currentTarget.files?.[0]);
             event.currentTarget.value = "";
@@ -163,6 +173,11 @@ export function FormattingWorkspace() {
         </button>
       </div>
     </div>
+
+    {mode === "bib" && showFields && <div id={fieldPanelId}>
+      <BibtexFieldOptions {...fieldSettings} extraFields={bibliography?.fields}
+        description="勾选要保留的字段。筛选应用于格式化结果，查重仍使用原文。" />
+    </div>}
 
     <div className={styles.compare}>
       <section className={styles.pane} aria-labelledby="formatting-source">

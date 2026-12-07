@@ -118,7 +118,7 @@ pub async fn reference_lookup(
         return Err("标识符格式无效，请检查输入。");
     }
     let result =
-        tokio::time::timeout(Duration::from_secs(24), lookup(&service.0, kind, &value)).await;
+        tokio::time::timeout(Duration::from_secs(30), lookup(&service.0, kind, &value)).await;
     match result {
         Ok(Ok(result)) => Ok(result),
         Ok(Err(())) => Ok(LookupResult {

@@ -13,11 +13,18 @@ static DATE: LazyLock<Regex> = LazyLock::new(|| {
 });
 static HAN: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\p{Han}").unwrap());
 static HAN_NAME: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[\p{Han}·・]+$").unwrap());
-static AFFILIATION_ADDRESS: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)\b(?:school|college|department|faculty|division|university|institute|laborator(?:y|ies)|center|centre|hospital)\b[^,]*,(?:[^,]*,)*[^,]*\b[0-9]{4,6}\b[^,]*,\s*[^,]+$").unwrap()
+static INSTITUTION: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)\b(?:school|college|department|faculty|division|university|institut(?:e|ion)|laborator(?:y|ies)|cent(?:er|re)|hospital)\b").unwrap()
+});
+static AFFILIATION_LABEL: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)^(?:affiliation|institutional address)\s*[:：]").unwrap());
+static POSTAL_CODE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\b[0-9]{4,6}\b").unwrap());
+static CITATION_CORRECTIONS: LazyLock<Value> = LazyLock::new(|| {
+    serde_json::from_str(include_str!("../../../lib/data/citation-corrections.json"))
+        .expect("valid publisher-verified citation corrections")
 });
 
-#[derive(Clone, Debug, Default, Serialize)]
+#[derive(Clone, Debug, Default, Eq, Hash, PartialEq, Serialize)]
 pub struct Name {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub given: Option<String>,
@@ -53,6 +60,10 @@ pub struct Reference {
     pub issued: Option<DateParts>,
     #[serde(skip)]
     pub online_year: Option<u16>,
+    #[serde(skip)]
+    pub publisher_resource: Option<String>,
+    #[serde(rename = "publisherVerified", skip_serializing_if = "Option::is_none")]
+    pub publisher_verified: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub accessed: Option<DateParts>,
     #[serde(rename = "container-title", skip_serializing_if = "Option::is_none")]
@@ -202,6 +213,30 @@ pub fn name_from_string(value: &str) -> Name {
     }
 }
 
+pub fn is_affiliation(name: &Name) -> bool {
+    let components;
+    let value = if let Some(literal) = &name.literal {
+        literal.as_str()
+    } else {
+        components = [name.family.as_deref(), name.given.as_deref()]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join(", ");
+        &components
+    };
+    let separators = value.matches([',', '，']).count();
+    AFFILIATION_LABEL.is_match(value)
+        || (INSTITUTION.is_match(value)
+            && (separators >= 2 || (separators == 1 && POSTAL_CODE.is_match(value))))
+}
+
+pub fn is_institutional_author(name: &Name) -> bool {
+    name.literal
+        .as_deref()
+        .is_some_and(|literal| INSTITUTION.is_match(literal))
+}
+
 fn authors(value: &Value) -> Option<Vec<Name>> {
     let mut names: Vec<_> = array(value)
         .iter()
@@ -218,18 +253,58 @@ fn authors(value: &Value) -> Option<Vec<Name>> {
     // Some publishers deposit department addresses as corporate authors.
     if names
         .iter()
-        .any(|name| name.given.is_some() && name.family.is_some())
+        .any(|name| name.given.is_some() && name.family.is_some() && !is_affiliation(name))
     {
-        names.retain(|name| {
-            name.given.is_some()
-                || name.family.is_some()
-                || !name
-                    .literal
-                    .as_deref()
-                    .is_some_and(|value| AFFILIATION_ADDRESS.is_match(value))
-        });
+        names.retain(|name| !is_affiliation(name));
     }
     (!names.is_empty()).then_some(names)
+}
+
+fn correct_journal_metadata(item: &mut Reference) {
+    let Some(doi) = item.doi.as_ref().filter(|_| item.kind == "article-journal") else {
+        return;
+    };
+    let Some(correction) = CITATION_CORRECTIONS.get(doi.to_ascii_lowercase()) else {
+        return;
+    };
+
+    item.volume = item.volume.take().or_else(|| text(&correction["volume"]));
+    item.issue = item.issue.take().or_else(|| text(&correction["issue"]));
+    if item.page.is_none()
+        || item
+            .page
+            .as_deref()
+            .zip(correction["earlyPage"].as_str())
+            .is_some_and(|(page, early)| {
+                page.replace(char::is_whitespace, "")
+                    .replace(['–', '—'], "-")
+                    .replace("--", "-")
+                    == early
+            })
+    {
+        item.page = text(&correction["page"]).or_else(|| item.page.take());
+    }
+    if item.container.is_none()
+        || item.container.as_deref() == correction["previousJournal"].as_str()
+    {
+        item.container = text(&correction["journal"]).or_else(|| item.container.take());
+    }
+    for name in item
+        .author
+        .iter_mut()
+        .flatten()
+        .filter(|name| name.literal.is_none())
+    {
+        if array(&correction["reversedAuthors"])
+            .iter()
+            .any(|official| {
+                name.given.as_deref() == official["family"].as_str()
+                    && name.family.as_deref() == official["given"].as_str()
+            })
+        {
+            std::mem::swap(&mut name.given, &mut name.family);
+        }
+    }
 }
 
 pub fn language_of(title: &str, language: Option<String>) -> Option<String> {
@@ -293,7 +368,7 @@ pub fn csl_record(data: &Value) -> Option<Reference> {
                 .and_then(|url| url.host_str().map(str::to_owned))
                 .is_some_and(|host| matches!(host.as_str(), "doi.org" | "dx.doi.org"))
     });
-    Some(Reference {
+    let mut item = Reference {
         id: doi
             .clone()
             .or_else(|| text(&data["id"]))
@@ -308,6 +383,8 @@ pub fn csl_record(data: &Value) -> Option<Reference> {
                 .find_map(|field| csl_date(&data[*field]))
         }),
         online_year,
+        publisher_resource: text(&data["resource"]["primary"]["URL"])
+            .or_else(|| text(&data["URL"])),
         container: clean(first(&data["container-title"])),
         publisher: clean(&data["publisher"]),
         publisher_place: clean(&data["publisher-place"])
@@ -322,7 +399,9 @@ pub fn csl_record(data: &Value) -> Option<Reference> {
         url,
         genre: clean(&data["genre"]),
         ..Reference::default()
-    })
+    };
+    correct_journal_metadata(&mut item);
+    Some(item)
 }
 
 pub fn datacite_record(value: &Value) -> Option<Reference> {

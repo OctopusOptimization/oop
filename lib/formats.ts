@@ -1,6 +1,6 @@
 import type { BibtexAnnotationConfig, BibtexEntry } from "@citation-js/core";
-import { compareBibtexFields } from "./bibtex-fields";
-import { cleanCitationAuthors, normalizedTitle, yearOf, type Reference } from "./references";
+import { compareBibtexFields, keepBibtexField } from "./bibtex-fields";
+import { correctCitationMetadata, normalizedTitle, yearOf, type Reference } from "./references";
 
 export const defaultFormat = { id: "bibtex", label: "BibTeX · LaTeX", short: "BibTeX", locale: "en-US" } as const;
 
@@ -17,7 +17,7 @@ export const formats = [
   defaultFormat,
 ] as const;
 export type Format = typeof formats[number];
-export type Output = { text: string; html?: string };
+export type Output = { text: string; html?: string; bibtexFields?: string[] };
 const libraries = () => Promise.all([
   import("@citation-js/core"), import("@citation-js/plugin-csl"), import("@citation-js/plugin-bibtex"),
 ]);
@@ -40,23 +40,23 @@ function readStyle(filename: string): Promise<string> {
 function uniqueKeys(items: Reference[]): Reference[] {
   const occupied = new Set<string>();
   return items.map(item => {
-    const author = cleanCitationAuthors(item.author);
-    const first = author?.[0];
+    const first = item.author?.[0];
     const family = normalizedTitle(first?.family ?? first?.literal ?? "").replace(/[^a-z]/g, "");
     const word = item.title.normalize("NFKD").toLowerCase().match(/[a-z][a-z0-9]{2,}/g)?.find(value => !["the", "and", "for", "with"].includes(value));
     const base = (family || "ref") + (yearOf(item) ?? "") + (word?.slice(0, 20) ?? "");
     let id = base;
     for (let suffix = 2; occupied.has(id); suffix++) id = base + "x" + suffix;
     occupied.add(id);
-    return { ...item, author, id, "citation-key": id };
+    return { ...item, id, "citation-key": id };
   });
 }
 
-function formatBibtex(entries: BibtexEntry[], { annotationMarker, namedAnnotationMarker }: BibtexAnnotationConfig): string {
+function formatBibtex(entries: BibtexEntry[], { annotationMarker, namedAnnotationMarker }: BibtexAnnotationConfig, excluded: ReadonlySet<string>): string {
   return entries.map(({ type, label, properties, annotations }) => {
     const fields = Object.entries(properties).sort(([first], [second]) => compareBibtexFields(first, second));
     const lines = [`@${type}{${label},`];
     for (const [field, value] of fields) {
+      if (!keepBibtexField(field, excluded)) continue;
       // Citation.js protects every capitalized word. Keep protection for abbreviations, mixed case, and TeX.
       const formatted = field === "title" ? value.replace(/(?<!\\)\{([A-Z][a-z]+|A)\}/g, "$1") : value;
       lines.push(`\t${field} = {${formatted}},`);
@@ -109,22 +109,28 @@ function cleanBibliography(html: string): string {
   return target.innerHTML;
 }
 
-export async function formatReferences(items: Reference[], format: Format, { abbreviateJournals = false } = {}): Promise<Output> {
+export async function formatReferences(items: Reference[], format: Format, {
+  abbreviateJournals = false, excludedFields = [],
+}: { abbreviateJournals?: boolean; excludedFields?: readonly string[] } = {}): Promise<Output> {
   if (!items.length) return { text: "" };
   const [[{ Cite, plugins }], iso4] = await Promise.all([
     libraries(),
     format.id === "bibtex" && abbreviateJournals ? import("./journal-iso4") : undefined,
   ]);
-  const records = iso4 ? items.map(item => {
+  const corrected = items.map(correctCitationMetadata);
+  const records = iso4 ? corrected.map(item => {
     const title = item["container-title"];
     if (item.type !== "article-journal" || !title) return item;
     const abbreviation = iso4.findJournalIso4(title);
     return abbreviation ? { ...item, "container-title": abbreviation.value } : item;
-  }) : items;
+  }) : corrected;
   const cite = new Cite(uniqueKeys(records));
   if (format.id === "bibtex") {
     const entries = cite.format("bibtex", { format: "object" });
-    return { text: formatBibtex(entries, plugins.config.get("@bibtex").biber) };
+    return {
+      text: formatBibtex(entries, plugins.config.get("@bibtex").biber, new Set(excludedFields)),
+      bibtexFields: [...new Set(entries.flatMap(entry => Object.keys(entry.properties).map(field => field.toLowerCase())))],
+    };
   }
 
   const config = plugins.config.get("@csl");

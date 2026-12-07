@@ -6,6 +6,10 @@ use reqwest::{
 };
 use serde_json::Value;
 use std::{io, net::IpAddr, sync::Arc, time::Duration};
+use tokio::{
+    sync::Mutex,
+    time::{sleep_until, Instant},
+};
 
 pub type ProviderResult<T> = Result<T, ()>;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(11);
@@ -82,6 +86,7 @@ pub struct Clients {
     pub registry: Client,
     pub doi: Client,
     pub no_redirect: Client,
+    next_crossref_request: Mutex<Instant>,
 }
 
 impl Clients {
@@ -92,7 +97,9 @@ impl Clients {
                 .redirect(Policy::limited(5))
                 .build()?,
             no_redirect: Client::builder().redirect(Policy::none()).build()?,
+            next_crossref_request: Mutex::new(Instant::now()),
             doi: Client::builder()
+                .https_only(true)
                 .no_proxy()
                 .dns_resolver(Arc::new(PublicDns))
                 .redirect(Policy::custom(|attempt| {
@@ -110,11 +117,15 @@ impl Clients {
 }
 
 pub async fn bytes(request: RequestBuilder) -> ProviderResult<Option<Vec<u8>>> {
-    let mut response = request
+    let response = request
         .timeout(REQUEST_TIMEOUT)
         .send()
         .await
         .map_err(|_| ())?;
+    response_bytes(response).await
+}
+
+async fn response_bytes(mut response: reqwest::Response) -> ProviderResult<Option<Vec<u8>>> {
     if matches!(response.status(), StatusCode::NOT_FOUND | StatusCode::GONE) {
         return Ok(None);
     }
@@ -135,11 +146,109 @@ pub async fn bytes(request: RequestBuilder) -> ProviderResult<Option<Vec<u8>>> {
     Ok(Some(bytes))
 }
 
+pub async fn crossref_json(clients: &Clients, request: RequestBuilder) -> ProviderResult<Value> {
+    let mut next = clients.next_crossref_request.lock().await;
+    for attempt in 0..2 {
+        if next.saturating_duration_since(Instant::now()) > Duration::from_secs(3) {
+            return Err(());
+        }
+        sleep_until(*next).await;
+        *next = Instant::now() + Duration::from_millis(250);
+        let response = request
+            .try_clone()
+            .ok_or(())?
+            .timeout(Duration::from_millis(6500))
+            .send()
+            .await;
+        let response = match response {
+            Ok(response) => response,
+            Err(_) if attempt == 0 => {
+                *next = Instant::now() + Duration::from_millis(900);
+                continue;
+            }
+            Err(_) => return Err(()),
+        };
+        if matches!(
+            response.status(),
+            StatusCode::TOO_MANY_REQUESTS
+                | StatusCode::BAD_GATEWAY
+                | StatusCode::SERVICE_UNAVAILABLE
+                | StatusCode::GATEWAY_TIMEOUT
+        ) {
+            let millis = response
+                .headers()
+                .get("Retry-After")
+                .and_then(|value| value.to_str().ok())
+                .and_then(|value| {
+                    value
+                        .parse::<i64>()
+                        .ok()
+                        .map(|seconds| seconds.saturating_mul(1000))
+                        .or_else(|| {
+                            chrono::DateTime::parse_from_rfc2822(value)
+                                .ok()
+                                .map(|date| {
+                                    (date.with_timezone(&chrono::Utc) - chrono::Utc::now())
+                                        .num_milliseconds()
+                                })
+                        })
+                })
+                .unwrap_or(1250)
+                .max(900) as u64;
+            *next = Instant::now() + Duration::from_millis(millis.min(86_400_000));
+            continue;
+        }
+        return match response_bytes(response).await? {
+            Some(body) => serde_json::from_slice(&body).map_err(|_| ()),
+            None => Ok(Value::Null),
+        };
+    }
+    Err(())
+}
+
 pub async fn json(request: RequestBuilder) -> ProviderResult<Value> {
     match bytes(request).await? {
         Some(body) => serde_json::from_slice(&body).map_err(|_| ()),
         None => Ok(Value::Null),
     }
+}
+
+pub async fn publisher_head(clients: &Clients, url: Url) -> ProviderResult<String> {
+    const HEAD_LIMIT: usize = 400_000;
+    let mut response = clients
+        .doi
+        .get(url)
+        .header("Accept", "text/html,application/xhtml+xml")
+        .timeout(Duration::from_millis(1800))
+        .send()
+        .await
+        .map_err(|_| ())?;
+    let html = response
+        .headers()
+        .get("Content-Type")
+        .and_then(|header| header.to_str().ok())
+        .is_some_and(|header| {
+            header.starts_with("text/html") || header.starts_with("application/xhtml+xml")
+        });
+    if !response.status().is_success() || !html {
+        return Err(());
+    }
+    let mut head = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(|_| ())? {
+        let start = head.len().saturating_sub(6);
+        head.extend_from_slice(&chunk[..chunk.len().min(HEAD_LIMIT - head.len())]);
+        if let Some(end) = head[start..]
+            .windows(7)
+            .position(|window| window.eq_ignore_ascii_case(b"</head>"))
+        {
+            head.truncate(start + end + 7);
+            break;
+        }
+        if head.len() == HEAD_LIMIT {
+            break;
+        }
+    }
+    Ok(String::from_utf8_lossy(&head).into_owned())
 }
 
 pub fn endpoint(base: &str, segment: &str) -> Url {
